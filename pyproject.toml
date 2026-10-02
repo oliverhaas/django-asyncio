@@ -3,8 +3,8 @@ requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "Django"
-dynamic = ["version"]
+name = "django-asyncio"
+version = "6.2.0"
 requires-python = ">= 3.12"
 dependencies = [
     "asgiref>=3.9.1",
@@ -14,7 +14,10 @@ dependencies = [
 authors = [
   {name = "Django Software Foundation", email = "foundation@djangoproject.com"},
 ]
-description = "A high-level Python web framework that encourages rapid development and clean, pragmatic design."
+maintainers = [
+  {name = "Oliver Haas"},
+]
+description = "A fork of Django with a native async ORM and request cycle."
 readme = "README.rst"
 license = "BSD-3-Clause"
 license-files = ["LICENSE", "LICENSE.python", "AUTHORS"]
@@ -45,12 +48,8 @@ bcrypt = ["bcrypt>=4.1.1"]
 django-admin = "django.core.management:execute_from_command_line"
 
 [project.urls]
-Homepage = "https://www.djangoproject.com/"
-Documentation = "https://docs.djangoproject.com/"
-"Release notes" = "https://docs.djangoproject.com/en/stable/releases/"
-Funding = "https://www.djangoproject.com/fundraising/"
-Source = "https://github.com/django/django"
-Tracker = "https://code.djangoproject.com/"
+Source = "https://github.com/oliverhaas/django-asyncio"
+Documentation = "https://docs.djangoproject.com/en/dev/"
 
 [tool.black]
 target-version = ["py312"]
@@ -60,9 +59,6 @@ force-exclude = "tests/test_runner_apps/tagged/tests_syntax_error.py"
 profile = "black"
 default_section = "THIRDPARTY"
 known_first_party = "django"
-
-[tool.setuptools.dynamic]
-version = {attr = "django.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["django*"]

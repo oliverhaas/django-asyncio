@@ -1,3 +1,36 @@
+==============
+django-asyncio
+==============
+
+django-asyncio is a fork of Django with native async support. On PostgreSQL,
+async queries, saves, deletes, related managers, prefetching and
+``transaction.atomic()`` use psycopg's async connections, with no
+``sync_to_async`` call. The request cycle and the built-in middleware run
+natively async too. Other databases use Django's ``sync_to_async`` fallback.
+
+The fork is experimental. The `benchmark results
+<https://github.com/oliverhaas/django-asyncio/blob/main/benchmarks/RESULTS.md>`_
+compare it with upstream Django.
+
+Versions
+========
+
+A version starts with the Django minor version that the code comes from.
+6.2.N is built on Django's 6.2 development line, and N counts the releases of
+the fork on that line.
+
+Installation
+============
+
+The package installs the ``django`` module in place of Django. In a project
+where another dependency requires Django, keep Django out of the resolution
+with uv::
+
+    [tool.uv]
+    override-dependencies = ["django; sys_platform == 'never'"]
+
+The rest of this file is the README of Django.
+
 ======
 Django
 ======
