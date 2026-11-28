@@ -1,12 +1,29 @@
+from django.contrib import messages
 from django.contrib.messages import constants
 from django.contrib.messages.middleware import MessageMiddleware
 from django.contrib.messages.storage.base import BaseStorage, Message
+from django.contrib.messages.storage.session import SessionStorage
+from django.contrib.sessions.backends.base import SessionBase
 from django.http import HttpResponse
 from django.test import AsyncRequestFactory, SimpleTestCase, override_settings
+from django.utils.crypto import get_random_string
 
 
 async def get_response_empty(request):
     return HttpResponse()
+
+
+async def get_response_adding(request):
+    messages.info(request, request.GET.get("message", "hello"))
+    return HttpResponse()
+
+
+class AsyncOnlySessionStore(SessionBase):
+    def load(self):
+        raise AssertionError("The session was loaded synchronously.")
+
+    async def aload(self):
+        return {}
 
 
 class _RecordingStorage(BaseStorage):
@@ -128,3 +145,33 @@ class MessageMiddlewareAsyncTests(SimpleTestCase):
         response = await middleware(request)
 
         self.assertEqual(response.status_code, 200)
+
+    @override_settings(
+        MESSAGE_STORAGE="django.contrib.messages.storage.session.SessionStorage"
+    )
+    async def test_session_storage_loads_session_async(self):
+        request = self.async_request_factory.get("/")
+        request.session = AsyncOnlySessionStore("a" * 32)
+        await MessageMiddleware(get_response_adding)(request)
+        self.assertIsNotNone(await request.session.aget(SessionStorage.session_key))
+
+    @override_settings(
+        MESSAGE_STORAGE="django.contrib.messages.storage.fallback.FallbackStorage"
+    )
+    async def test_fallback_storage_overflow_loads_session_async(self):
+        request = self.async_request_factory.get(
+            "/", {"message": get_random_string(5000)}
+        )
+        request.session = AsyncOnlySessionStore("a" * 32)
+        await MessageMiddleware(get_response_adding)(request)
+        self.assertIsNotNone(await request.session.aget(SessionStorage.session_key))
+
+    @override_settings(
+        MESSAGE_STORAGE="django.contrib.messages.storage.fallback.FallbackStorage"
+    )
+    async def test_fallback_storage_cookie_fit_leaves_session_unaccessed(self):
+        request = self.async_request_factory.get("/")
+        request.session = AsyncOnlySessionStore("a" * 32)
+        response = await MessageMiddleware(get_response_adding)(request)
+        self.assertIn("messages", response.cookies)
+        self.assertIs(request.session.accessed, False)

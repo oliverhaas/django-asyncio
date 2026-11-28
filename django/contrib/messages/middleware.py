@@ -1,4 +1,4 @@
-from asgiref.sync import iscoroutinefunction, markcoroutinefunction, sync_to_async
+from asgiref.sync import iscoroutinefunction, markcoroutinefunction
 
 from django.conf import settings
 from django.contrib.messages.storage import default_storage
@@ -49,22 +49,8 @@ class MessageMiddleware:
         return response
 
     async def _aprocess_response(self, request, response):
-        """
-        Async mirror of ``process_response``.
-
-        Storage backends in this fork do not yet expose an ``aupdate``; fall
-        back to ``sync_to_async`` for that single call. The lazy storage
-        attach in ``process_request`` is pure CPU and stays synchronous.
-        """
         if hasattr(request, "_messages"):
-            storage = request._messages
-            aupdate = getattr(storage, "aupdate", None)
-            if aupdate is not None:
-                unstored_messages = await aupdate(response)
-            else:
-                unstored_messages = await sync_to_async(
-                    storage.update, thread_sensitive=True
-                )(response)
+            unstored_messages = await request._messages.aupdate(response)
             if unstored_messages and settings.DEBUG:
                 raise ValueError("Not all temporary messages could be stored.")
         return response
