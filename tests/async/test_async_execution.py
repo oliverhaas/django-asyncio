@@ -37,7 +37,12 @@ from django.db.models.functions import Abs
 from django.db.models.sql.compiler import SQLCompiler
 from django.db.transaction import TransactionManagementError
 from django.http import HttpResponse
-from django.test import AsyncRequestFactory, TransactionTestCase, override_settings
+from django.test import (
+    AsyncRequestFactory,
+    TransactionTestCase,
+    override_settings,
+    skipUnlessDBFeature,
+)
 from django.urls import path
 
 from .models import (
@@ -853,6 +858,7 @@ class NativeAsyncBatchTests(NativeAsyncTestMixin, TransactionTestCase):
             results = await SQLCompiler.aexecute_sql_batch(compilers)
         return results, len(executes)
 
+    @skipUnlessDBFeature("can_batch_select_queries")
     def test_batch_returns_each_compilers_rows_in_one_execute(self):
         (results, executes), s2a = self._run_native(self._run_batch)
         self.assertEqual(results, [[[(2,), (3,)]], [], [[(3,), (2,), (1,)]]])
