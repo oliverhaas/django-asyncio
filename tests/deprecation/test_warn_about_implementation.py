@@ -48,11 +48,9 @@ class WarnAboutImplementationTests(SimpleTestCase):
             ("unbound", SomeClass.some_method),
             ("bound", SomeClass().some_method),
         ]:
-            with (
-                self.subTest(case),
-                self.assertWarnsAboutLine(Warning, "deprecated", offset=-9),
-            ):
-                warn_about_implementation("deprecated", Warning, target)
+            with self.subTest(case):
+                with self.assertWarnsAboutLine(Warning, "deprecated", offset=-8):
+                    warn_about_implementation("deprecated", Warning, target)
 
     def test_subclass_method(self):
         class BaseClass:
@@ -83,11 +81,9 @@ class WarnAboutImplementationTests(SimpleTestCase):
             ("unbound", SomeClass.some_classmethod),
             ("bound", SomeClass().some_classmethod),
         ]:
-            with (
-                self.subTest(case),
-                self.assertWarnsAboutLine(Warning, "deprecated", offset=-10),
-            ):
-                warn_about_implementation("deprecated", Warning, target)
+            with self.subTest(case):
+                with self.assertWarnsAboutLine(Warning, "deprecated", offset=-9):
+                    warn_about_implementation("deprecated", Warning, target)
 
     def test_staticmethod(self):
         class SomeClass:
@@ -133,11 +129,9 @@ class WarnAboutImplementationTests(SimpleTestCase):
             ("unbound", SomeClass.some_method),
             ("bound", SomeClass().some_method),
         ]:
-            with (
-                self.subTest(case),
-                self.assertWarnsAboutLine(Warning, "deprecated", offset=-11),
-            ):
-                warn_about_implementation("deprecated", Warning, target)
+            with self.subTest(case):
+                with self.assertWarnsAboutLine(Warning, "deprecated", offset=-10):
+                    warn_about_implementation("deprecated", Warning, target)
 
     def test_decorated_staticmethod(self):
         class SomeClass:
