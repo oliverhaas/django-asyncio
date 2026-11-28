@@ -1,4 +1,5 @@
 import asyncio
+from io import BytesIO
 
 from django.core.exceptions import RequestDataTooBig
 from django.core.handlers.rsgi import RSGIHandler, RSGIRequest
@@ -128,3 +129,21 @@ class RSGIHandlerTests(SimpleTestCase):
         with self.assertRaises(ConnectionResetError):
             await Handler().__rsgi__(FakeScope(), ClosedProtocol())
         self.assertEqual(len(senders), 1)
+
+
+class RSGIRequestTests(SimpleTestCase):
+    def test_client_and_server_addresses(self):
+        cases = [
+            ("127.0.0.1:8000", "127.0.0.1", 8000, "8000"),
+            ("127.0.0.1", "127.0.0.1", None, "0"),
+            ("[::1]:8000", "::1", 8000, "8000"),
+            ("::1", "::1", None, "0"),
+        ]
+        for address, host, remote_port, server_port in cases:
+            with self.subTest(address=address):
+                scope = FakeScope(client=address, server=address)
+                meta = RSGIRequest(scope, BytesIO()).META
+                self.assertEqual(meta["REMOTE_ADDR"], host)
+                self.assertEqual(meta.get("REMOTE_PORT"), remote_port)
+                self.assertEqual(meta["SERVER_NAME"], host)
+                self.assertEqual(meta["SERVER_PORT"], server_port)

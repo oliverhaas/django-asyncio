@@ -54,6 +54,17 @@ def _script_prefix(scope):
     return ""
 
 
+def _split_address(address):
+    """
+    Split an RSGI address ("host:port", "[v6]:port", "host" or a bare IPv6
+    address) into an unbracketed host and the port, or None if it has none.
+    """
+    host, sep, port = address.rpartition(":")
+    if not sep or not port.isdecimal() or (":" in host and not host.startswith("[")):
+        host, port = address, None
+    return host.removeprefix("[").removesuffix("]"), port
+
+
 class RSGIRequest(HttpRequest):
     """HttpRequest built from a granian RSGI scope and a body file."""
 
@@ -85,15 +96,15 @@ class RSGIRequest(HttpRequest):
         # RSGI exposes client/server as "host:port" strings (or None).
         client = getattr(scope, "client", None)
         if client:
-            host, _, port = client.rpartition(":")
-            self.META["REMOTE_ADDR"] = host or client
-            self.META["REMOTE_HOST"] = self.META["REMOTE_ADDR"]
-            if port:
-                self.META["REMOTE_PORT"] = port
+            host, port = _split_address(client)
+            self.META["REMOTE_ADDR"] = host
+            self.META["REMOTE_HOST"] = host
+            if port is not None:
+                self.META["REMOTE_PORT"] = int(port)
         server = getattr(scope, "server", None)
         if server:
-            host, _, port = server.rpartition(":")
-            self.META["SERVER_NAME"] = host or server
+            host, port = _split_address(server)
+            self.META["SERVER_NAME"] = host
             self.META["SERVER_PORT"] = port or "0"
         else:
             self.META["SERVER_NAME"] = "unknown"
