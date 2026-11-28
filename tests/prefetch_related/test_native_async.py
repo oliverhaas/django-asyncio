@@ -258,6 +258,12 @@ PARITY_CASES = [
         [("http://a.example", ["django", "python"]), ("http://b.example", [])],
     ),
     (
+        "generic_foreign_key",
+        lambda: TaggedItem.objects.prefetch_related("content_object").order_by("tag"),
+        lambda items: [(item.tag, item.content_object.url) for item in items],
+        [("django", "http://a.example"), ("python", "http://a.example")],
+    ),
+    (
         "three_levels",
         lambda: Reader.objects.prefetch_related("books_read__authors__addresses"),
         walk_readers,
@@ -582,14 +588,6 @@ class NativeAsyncPrefetchTests(TransactionTestCase):
 
         in_set, without_database = self.assertParity(sync_func, async_func)
         self.assertEqual(without_database, in_set)
-
-    def test_generic_foreign_key(self):
-        self.assertPrefetchParity(
-            lambda: TaggedItem.objects.prefetch_related("content_object").order_by(
-                "tag"
-            ),
-            lambda items: [(item.tag, item.content_object.url) for item in items],
-        )
 
     def test_generic_relations_with_a_cold_content_type_cache(self):
         cases = [
