@@ -1,7 +1,11 @@
-from django.core.handlers.rsgi import RSGIHandler
-from django.core.signals import request_started
+import asyncio
+
+from django.core.exceptions import RequestDataTooBig
+from django.core.handlers.rsgi import RSGIHandler, RSGIRequest
+from django.core.signals import request_finished, request_started
 from django.db import close_old_connections
 from django.test import SimpleTestCase, override_settings
+from django.urls import path
 
 
 class FakeScope:
@@ -52,6 +56,16 @@ class RSGIHandlerTests(SimpleTestCase):
         request_started.disconnect(close_old_connections)
         self.addCleanup(request_started.connect, close_old_connections)
 
+    def track_request_finished(self):
+        senders = []
+
+        async def receiver(sender, **kwargs):
+            senders.append(sender)
+
+        request_finished.connect(receiver)
+        self.addCleanup(request_finished.disconnect, receiver)
+        return senders
+
     async def test_post_body_chunks_are_joined(self):
         proto = FakeProtocol(b"Echo", b"!")
         scope = FakeScope(method="POST", path="/post/")
@@ -69,3 +83,48 @@ class RSGIHandlerTests(SimpleTestCase):
             await RSGIHandler().__rsgi__(scope, proto)
         self.assertEqual(proto.status, 400)
         self.assertNotEqual(proto.body, b"x" * 10)
+
+    async def test_request_finished_sent_once(self):
+        senders = self.track_request_finished()
+        scope = FakeScope(method="POST", path="/post/")
+        await RSGIHandler().__rsgi__(scope, FakeProtocol())
+        self.assertEqual(senders, [RSGIHandler])
+
+    async def test_request_finished_sent_once_when_view_is_cancelled(self):
+        senders = self.track_request_finished()
+        view_started = asyncio.Event()
+
+        async def view(request):
+            view_started.set()
+            await asyncio.sleep(10)
+
+        class Request(RSGIRequest):
+            urlconf = (path("", view),)
+
+        class Handler(RSGIHandler):
+            request_class = Request
+
+        task = asyncio.create_task(Handler().__rsgi__(FakeScope(), FakeProtocol()))
+        await view_started.wait()
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(senders, [Handler])
+
+    async def test_request_finished_sent_once_when_error_response_fails(self):
+        senders = self.track_request_finished()
+
+        class Request(RSGIRequest):
+            def __init__(self, scope, body_file):
+                raise RequestDataTooBig
+
+        class Handler(RSGIHandler):
+            request_class = Request
+
+        class ClosedProtocol(FakeProtocol):
+            def response_bytes(self, status, headers, body):
+                raise ConnectionResetError
+
+        with self.assertRaises(ConnectionResetError):
+            await Handler().__rsgi__(FakeScope(), ClosedProtocol())
+        self.assertEqual(len(senders), 1)

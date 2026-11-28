@@ -185,19 +185,22 @@ class RSGIHandler(base.BaseHandler):
         with closing(body_file):
             set_script_prefix(_script_prefix(scope))
             await signals.request_started.asend(sender=self.__class__, scope=scope)
-            request, error_response = self._create_request(scope, body_file)
-            if request is None:
-                await self._send(error_response, proto)
-                await error_response.aclose()
-                return
-            response = await self.get_response_async(request)
-            response._handler_class = self.__class__
-            if isinstance(response, FileResponse):
-                response.block_size = self.chunk_size
+            response = None
             try:
+                request, response = self._create_request(scope, body_file)
+                if request is not None:
+                    response = await self.get_response_async(request)
+                    response._handler_class = self.__class__
+                    if isinstance(response, FileResponse):
+                        response.block_size = self.chunk_size
                 await self._send(response, proto)
             finally:
-                await response.aclose()
+                # Send request_finished exactly once: via response.aclose(),
+                # or directly when no response exists (e.g. view cancelled).
+                if response is None:
+                    await signals.request_finished.asend(sender=self.__class__)
+                else:
+                    await response.aclose()
 
     async def _read_body(self, proto):
         """Stream the request body into a file that rolls over to disk."""
