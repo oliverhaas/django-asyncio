@@ -583,6 +583,14 @@ class NativeAsyncPrefetchTests(TransactionTestCase):
         in_set, without_database = self.assertParity(sync_func, async_func)
         self.assertEqual(without_database, in_set)
 
+    def test_generic_foreign_key(self):
+        self.assertPrefetchParity(
+            lambda: TaggedItem.objects.prefetch_related("content_object").order_by(
+                "tag"
+            ),
+            lambda items: [(item.tag, item.content_object.url) for item in items],
+        )
+
     def test_inside_atomic_sees_uncommitted_rows(self):
         async def body():
             async with transaction.atomic():

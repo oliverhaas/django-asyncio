@@ -17,7 +17,7 @@ from django.db.models.fields.related import (
     ReverseManyToOneDescriptor,
     lazy_related_operation,
 )
-from django.db.models.query import prefetch_related_objects
+from django.db.models.query import _PrefetchQuerysets, prefetch_related_objects
 from django.db.models.query_utils import PathInfo
 from django.db.models.sql import AND
 from django.db.models.sql.where import WhereNode
@@ -179,7 +179,7 @@ class GenericForeignKeyDescriptor:
     def is_cached(self, instance):
         return self.field.is_cached(instance)
 
-    def get_prefetch_querysets(self, instances, querysets=None):
+    def _get_prefetch_queryset_parts(self, instances, querysets=None):
         custom_queryset_dict = {}
         if querysets is not None:
             for queryset in querysets:
@@ -207,7 +207,7 @@ class GenericForeignKeyDescriptor:
                     fk_dict[ct_id].add(fk_val)
                     instance_dict[ct_id] = instance
 
-        ret_val = []
+        ct_querysets = []
         for ct_id, fkeys in fk_dict.items():
             if ct_id in custom_queryset_dict:
                 # Return values from the custom queryset, if provided.
@@ -217,7 +217,7 @@ class GenericForeignKeyDescriptor:
                 ct = self.field.get_content_type(id=ct_id, using=instance._state.db)
                 queryset = ct.get_all_objects_for_this_type(pk__in=fkeys)
 
-            ret_val.extend(queryset.fetch_mode(instances[0]._state.fetch_mode))
+            ct_querysets.append(queryset.fetch_mode(instances[0]._state.fetch_mode))
 
         # For doing the join in Python, we have to match both the FK val and
         # the content type, so we use a callable that returns a (fk, class)
@@ -233,13 +233,25 @@ class GenericForeignKeyDescriptor:
                 return str(getattr(obj, self.field.fk_field)), model
 
         return (
-            ret_val,
+            ct_querysets,
             lambda obj: (obj._meta.pk.value_to_string(obj), obj.__class__),
             gfk_key,
             True,
             self.field.name,
             False,
         )
+
+    def get_prefetch_querysets(self, instances, querysets=None):
+        ct_querysets, *parts = self._get_prefetch_queryset_parts(instances, querysets)
+        return [obj for queryset in ct_querysets for obj in queryset], *parts
+
+    def _get_prefetch_plan(self, instances, querysets=None):
+        """
+        Return get_prefetch_querysets() with the querysets of the content types
+        unevaluated, and None in place of a callable that sets reverse caches.
+        """
+        ct_querysets, *parts = self._get_prefetch_queryset_parts(instances, querysets)
+        return _PrefetchQuerysets(ct_querysets), *parts, None
 
     def __get__(self, instance, cls=None):
         if instance is None:

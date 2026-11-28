@@ -3477,6 +3477,23 @@ async def _aprefetch_level(nodes, waiting, leaves):
     return next_nodes, next_leaves
 
 
+class _PrefetchQuerysets:
+    """
+    The querysets of one prefetch level that run one by one, each with its own
+    prefetch_related() lookups. A GenericForeignKey has one per content type.
+    """
+
+    def __init__(self, querysets):
+        self.querysets = querysets
+
+    def __iter__(self):
+        return chain.from_iterable(self.querysets)
+
+    async def _afetch_all(self):
+        for queryset in self.querysets:
+            await queryset._afetch_all()
+
+
 class _PrefetchBatch:
     """
     The prefetch querysets of one tree level. The constructor sends one
@@ -3488,6 +3505,9 @@ class _PrefetchBatch:
         self.alone = []
         for node in nodes:
             queryset = node.queryset
+            if isinstance(queryset, _PrefetchQuerysets):
+                self.alone.append(queryset)
+                continue
             if not isinstance(queryset, QuerySet) or queryset._result_cache is not None:
                 # A list, or a queryset that the prefetcher evaluated.
                 continue
