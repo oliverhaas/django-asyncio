@@ -823,6 +823,21 @@ class NativeAsyncWriteRoutingTests(NativeAsyncTestMixin, TransactionTestCase):
         self.assertEqual(SimpleModel.objects.using(DEFAULT_DB_ALIAS).get().field, 2)
         self.assertEqual(s2a, 0)
 
+    def test_abulk_update_runs_on_the_write_database(self):
+        obj = SimpleModel.objects.using(DEFAULT_DB_ALIAS).create(field=1)
+        obj.field = 2
+
+        async def body():
+            try:
+                return await SimpleModel.objects.abulk_update([obj], ["field"])
+            finally:
+                await connections["other"].aclose()
+
+        rows, s2a = self._run_native(body)
+        self.assertEqual(rows, 1)
+        self.assertEqual(SimpleModel.objects.using(DEFAULT_DB_ALIAS).get().field, 2)
+        self.assertEqual(s2a, 0)
+
 
 @unittest.skipUnless(
     connection.vendor == "postgresql",
