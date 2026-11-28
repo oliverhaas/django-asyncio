@@ -591,6 +591,24 @@ class NativeAsyncPrefetchTests(TransactionTestCase):
             lambda items: [(item.tag, item.content_object.url) for item in items],
         )
 
+    def test_nested_prefetch_back_to_the_parent(self):
+        def make_queryset():
+            rooms = Room.objects.prefetch_related(
+                Prefetch("house", queryset=House.objects.only("address"))
+            )
+            return House.objects.only("name").prefetch_related(
+                Prefetch("rooms", queryset=rooms)
+            )
+
+        def walk(houses):
+            return [
+                (room.name, room.house.address)
+                for house in houses
+                for room in house.rooms.all()
+            ]
+
+        self.assertPrefetchParity(make_queryset, walk)
+
     def test_inside_atomic_sees_uncommitted_rows(self):
         async def body():
             async with transaction.atomic():

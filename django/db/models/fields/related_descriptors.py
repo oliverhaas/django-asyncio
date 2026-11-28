@@ -83,6 +83,7 @@ from django.db.models.lookups import GreaterThan, LessThanOrEqual
 from django.db.models.query import (
     QuerySet,
     _use_native_async,
+    normalize_prefetch_lookups,
     prefetch_related_objects,
 )
 from django.db.models.query_utils import DeferredAttribute
@@ -930,11 +931,22 @@ def create_reverse_many_to_one_manager(superclass, rel):
                 self._get_prefetch_queryset_parts(instances, querysets)
             )
 
-            def finish(rel_objs):
-                for rel_obj in rel_objs:
-                    if not self.field.is_cached(rel_obj):
-                        instance = instances_dict[rel_obj_attr(rel_obj)]
-                        self.field.set_cached_value(rel_obj, instance)
+            # get_prefetch_querysets() runs the queryset's own lookups first,
+            # so a lookup back to the instances fills these caches instead.
+            if any(
+                lookup.get_current_prefetch_to(0) == self.field.name
+                for lookup in normalize_prefetch_lookups(
+                    queryset._prefetch_related_lookups
+                )
+            ):
+                finish = None
+            else:
+
+                def finish(rel_objs):
+                    for rel_obj in rel_objs:
+                        if not self.field.is_cached(rel_obj):
+                            instance = instances_dict[rel_obj_attr(rel_obj)]
+                            self.field.set_cached_value(rel_obj, instance)
 
             cache_name = self.field.remote_field.cache_name
             return (
