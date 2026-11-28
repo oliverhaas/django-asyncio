@@ -589,6 +589,58 @@ class NativeAsyncRelatedManagerTests(NativeAsyncTestMixin, TransactionTestCase):
 
 @unittest.skipUnless(
     connection.vendor == "postgresql",
+    "Native async related managers are currently postgresql-only.",
+)
+class NativeAsyncGenericRelationTests(NativeAsyncTestMixin, TransactionTestCase):
+    available_apps = ["django.contrib.contenttypes", "async"]
+
+    def test_generic_relation_manager_writes_native(self):
+        simple = SimpleModel.objects.create(field=1)
+        child = CascadeChild.objects.create(simple=simple)
+        other = CascadeChild.objects.create(simple=simple)
+        ContentType.objects.get_for_model(CascadeChild)
+
+        async def pks(manager):
+            return sorted([pk async for pk in manager.values_list("pk", flat=True)])
+
+        async def body():
+            steps = []
+            tag = await child.tags.acreate()
+            steps.append(await child.tags.aget_or_create(pk=tag.pk))
+            steps.append(await child.tags.aupdate_or_create(pk=tag.pk))
+            moved = await other.tags.acreate()
+            saved = await other.tags.acreate()
+            await child.tags.aadd(moved)
+            await child.tags.aadd(saved, bulk=False)
+            steps.append(await pks(child.tags))
+            await child.tags.aremove(moved)
+            steps.append(await pks(Tag.objects))
+            await child.tags.aset([tag])
+            steps.append(await pks(child.tags))
+            await child.tags.aset([tag], bulk=False, clear=True)
+            steps.append(await pks(child.tags))
+            await child.tags.aclear(bulk=False)
+            steps.append(await pks(Tag.objects))
+            return tag, moved, saved, steps
+
+        (tag, moved, saved, steps), s2a = self._run_native(body)
+        self.assertEqual(
+            steps,
+            [
+                (tag, False),
+                (tag, False),
+                sorted([tag.pk, moved.pk, saved.pk]),
+                sorted([tag.pk, saved.pk]),
+                [tag.pk],
+                [tag.pk],
+                [],
+            ],
+        )
+        self.assertEqual(s2a, 0)
+
+
+@unittest.skipUnless(
+    connection.vendor == "postgresql",
     "Native async atomic is currently postgresql-only.",
 )
 class NativeAsyncAtomicTests(NativeAsyncTestMixin, TransactionTestCase):

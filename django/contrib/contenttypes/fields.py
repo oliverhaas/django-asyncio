@@ -17,7 +17,12 @@ from django.db.models.fields.related import (
     ReverseManyToOneDescriptor,
     lazy_related_operation,
 )
-from django.db.models.query import _PrefetchQuerysets, prefetch_related_objects
+from django.db.models.query import (
+    QuerySet,
+    _PrefetchQuerysets,
+    _use_native_async,
+    prefetch_related_objects,
+)
 from django.db.models.query_utils import PathInfo
 from django.db.models.sql import AND
 from django.db.models.sql.where import WhereNode
@@ -801,7 +806,42 @@ def create_generic_related_manager(superclass, rel):
         add.alters_data = True
 
         async def aadd(self, *objs, bulk=True):
-            return await sync_to_async(self.add)(*objs, bulk=bulk)
+            db = router.db_for_write(self.model, instance=self.instance)
+            if not _use_native_async(db):
+                return await sync_to_async(self.add)(*objs, bulk=bulk)
+            self._remove_prefetched_objects()
+
+            def check_and_update_obj(obj):
+                if not isinstance(obj, self.model):
+                    raise TypeError(
+                        "'%s' instance expected, got %r"
+                        % (self.model._meta.object_name, obj)
+                    )
+                setattr(obj, self.content_type_field_name, self.content_type)
+                setattr(obj, self.object_id_field_name, self.pk_val)
+
+            if bulk:
+                pks = []
+                for obj in objs:
+                    if obj._state.adding or obj._state.db != db:
+                        raise ValueError(
+                            "%r instance isn't saved. Use bulk=False or save "
+                            "the object first." % obj
+                        )
+                    check_and_update_obj(obj)
+                    pks.append(obj.pk)
+
+                await self.model._base_manager.using(db).filter(pk__in=pks).aupdate(
+                    **{
+                        self.content_type_field_name: self.content_type,
+                        self.object_id_field_name: self.pk_val,
+                    }
+                )
+            else:
+                async with transaction._async_atomic(using=db):
+                    for obj in objs:
+                        check_and_update_obj(obj)
+                        await obj.asave()
 
         aadd.alters_data = True
 
@@ -813,7 +853,12 @@ def create_generic_related_manager(superclass, rel):
         remove.alters_data = True
 
         async def aremove(self, *objs, bulk=True):
-            return await sync_to_async(self.remove)(*objs, bulk=bulk)
+            db = router.db_for_write(self.model, instance=self.instance)
+            if not _use_native_async(db):
+                return await sync_to_async(self.remove)(*objs, bulk=bulk)
+            if not objs:
+                return
+            await self._aclear(self.filter(pk__in=[o.pk for o in objs]), bulk)
 
         aremove.alters_data = True
 
@@ -823,7 +868,10 @@ def create_generic_related_manager(superclass, rel):
         clear.alters_data = True
 
         async def aclear(self, *, bulk=True):
-            return await sync_to_async(self.clear)(bulk=bulk)
+            db = router.db_for_write(self.model, instance=self.instance)
+            if not _use_native_async(db):
+                return await sync_to_async(self.clear)(bulk=bulk)
+            await self._aclear(self, bulk)
 
         aclear.alters_data = True
 
@@ -841,6 +889,19 @@ def create_generic_related_manager(superclass, rel):
                         obj.delete()
 
         _clear.alters_data = True
+
+        async def _aclear(self, queryset, bulk):
+            self._remove_prefetched_objects()
+            db = router.db_for_write(self.model, instance=self.instance)
+            queryset = queryset.using(db)
+            if bulk:
+                await queryset.adelete()
+            else:
+                async with transaction._async_atomic(using=db):
+                    async for obj in queryset:
+                        await obj.adelete()
+
+        _aclear.alters_data = True
 
         def set(self, objs, *, bulk=True, clear=False):
             # Force evaluation of `objs` in case it's a queryset whose value
@@ -867,7 +928,27 @@ def create_generic_related_manager(superclass, rel):
         set.alters_data = True
 
         async def aset(self, objs, *, bulk=True, clear=False):
-            return await sync_to_async(self.set)(objs, bulk=bulk, clear=clear)
+            db = router.db_for_write(self.model, instance=self.instance)
+            if not _use_native_async(db):
+                return await sync_to_async(self.set)(objs, bulk=bulk, clear=clear)
+            if isinstance(objs, QuerySet):
+                objs = [obj async for obj in objs]
+            objs = tuple(objs)
+            async with transaction._async_atomic(using=db):
+                if clear:
+                    await self.aclear()
+                    await self.aadd(*objs, bulk=bulk)
+                else:
+                    old_objs = {obj async for obj in self.using(db).all()}
+                    new_objs = []
+                    for obj in objs:
+                        if obj in old_objs:
+                            old_objs.remove(obj)
+                        else:
+                            new_objs.append(obj)
+
+                    await self.aremove(*old_objs)
+                    await self.aadd(*new_objs, bulk=bulk)
 
         aset.alters_data = True
 
@@ -881,7 +962,13 @@ def create_generic_related_manager(superclass, rel):
         create.alters_data = True
 
         async def acreate(self, **kwargs):
-            return await sync_to_async(self.create)(**kwargs)
+            db = router.db_for_write(self.model, instance=self.instance)
+            if not _use_native_async(db):
+                return await sync_to_async(self.create)(**kwargs)
+            self._remove_prefetched_objects()
+            kwargs[self.content_type_field_name] = self.content_type
+            kwargs[self.object_id_field_name] = self.pk_val
+            return await super().using(db).acreate(**kwargs)
 
         acreate.alters_data = True
 
@@ -894,7 +981,12 @@ def create_generic_related_manager(superclass, rel):
         get_or_create.alters_data = True
 
         async def aget_or_create(self, **kwargs):
-            return await sync_to_async(self.get_or_create)(**kwargs)
+            db = router.db_for_write(self.model, instance=self.instance)
+            if not _use_native_async(db):
+                return await sync_to_async(self.get_or_create)(**kwargs)
+            kwargs[self.content_type_field_name] = self.content_type
+            kwargs[self.object_id_field_name] = self.pk_val
+            return await super().using(db).aget_or_create(**kwargs)
 
         aget_or_create.alters_data = True
 
@@ -907,7 +999,12 @@ def create_generic_related_manager(superclass, rel):
         update_or_create.alters_data = True
 
         async def aupdate_or_create(self, **kwargs):
-            return await sync_to_async(self.update_or_create)(**kwargs)
+            db = router.db_for_write(self.model, instance=self.instance)
+            if not _use_native_async(db):
+                return await sync_to_async(self.update_or_create)(**kwargs)
+            kwargs[self.content_type_field_name] = self.content_type
+            kwargs[self.object_id_field_name] = self.pk_val
+            return await super().using(db).aupdate_or_create(**kwargs)
 
         aupdate_or_create.alters_data = True
 
