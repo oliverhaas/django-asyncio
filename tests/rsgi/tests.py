@@ -22,6 +22,7 @@ class FakeScope:
         headers=None,
         client="127.0.0.1:50000",
         server="testserver:80",
+        authority=None,
     ):
         self.method = method
         self.path = path
@@ -29,6 +30,7 @@ class FakeScope:
         self.headers = headers or {}
         self.client = client
         self.server = server
+        self.authority = authority
 
 
 class FakeProtocol:
@@ -147,3 +149,14 @@ class RSGIRequestTests(SimpleTestCase):
                 self.assertEqual(meta.get("REMOTE_PORT"), remote_port)
                 self.assertEqual(meta["SERVER_NAME"], host)
                 self.assertEqual(meta["SERVER_PORT"], server_port)
+
+    def test_host_falls_back_to_the_http2_authority(self):
+        cases = [
+            ({}, "example.com:8443"),
+            ({"host": "other.example"}, "other.example"),
+        ]
+        for headers, host in cases:
+            with self.subTest(headers=headers):
+                scope = FakeScope(headers=headers, authority="example.com:8443")
+                meta = RSGIRequest(scope, BytesIO()).META
+                self.assertEqual(meta.get("HTTP_HOST"), host)

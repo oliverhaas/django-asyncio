@@ -128,6 +128,11 @@ class RSGIRequest(HttpRequest):
         if cookie_header := _headers.pop("HTTP_COOKIE", None):
             self.META["HTTP_COOKIE"] = "; ".join(cookie_header)
         self.META.update({name: ",".join(value) for name, value in _headers.items()})
+        # HTTP/2 sends the host as the :authority pseudo-header, not as Host.
+        if "HTTP_HOST" not in self.META and (
+            authority := getattr(scope, "authority", None)
+        ):
+            self.META["HTTP_HOST"] = authority
         self._set_content_type_params(self.META)
         # Leave _body unset so HttpRequest.body enforces
         # DATA_UPLOAD_MAX_MEMORY_SIZE and read()/body stay mutually exclusive.
