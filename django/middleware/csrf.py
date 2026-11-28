@@ -190,6 +190,8 @@ class CsrfViewMiddleware:
         return self.process_response(request, response)
 
     async def __acall__(self, request):
+        if settings.CSRF_USE_SESSIONS and hasattr(request, "session"):
+            await request.session._aget_session()
         self.process_request(request)
         response = await self.get_response(request)
         return self.process_response(request, response)
