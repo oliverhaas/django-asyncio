@@ -494,6 +494,24 @@ class NativeAsyncReadTests(NativeAsyncTestMixin, TransactionTestCase):
         self.assertIn("Plan", json.loads(json_plan)[0])
         self.assertEqual(s2a, 0)
 
+    def test_raw_iteration_native(self):
+        async def body():
+            async with transaction.atomic():
+                simple = await SimpleModel.objects.acreate(field=4)
+                await RelatedModel.objects.acreate(simple=simple)
+                raw = SimpleModel.objects.raw(
+                    "SELECT id, field FROM async_simplemodel WHERE field > %s "
+                    "ORDER BY field",
+                    [2],
+                ).prefetch_related("relatedmodel_set")
+                return [
+                    (obj.field, len(obj.relatedmodel_set.all())) async for obj in raw
+                ]
+
+        rows, s2a = self._run_native(body)
+        self.assertEqual(rows, [(3, 0), (4, 1)])
+        self.assertEqual(s2a, 0)
+
 
 @unittest.skipUnless(
     connection.vendor == "postgresql",

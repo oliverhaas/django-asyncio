@@ -205,24 +205,32 @@ class RawQuery:
             return self.sql
         return self.sql % self.params_type(self.params)
 
-    def _execute_query(self):
-        connection = connections[self.using]
-
+    def _adapted_params(self, connection):
         # Adapt parameters to the database, as much as possible considering
         # that the target type isn't known. See #17755.
         params_type = self.params_type
         adapter = connection.ops.adapt_unknown_value
         if params_type is tuple:
-            params = tuple(adapter(val) for val in self.params)
+            return tuple(adapter(val) for val in self.params)
         elif params_type is dict:
-            params = {key: adapter(val) for key, val in self.params.items()}
+            return {key: adapter(val) for key, val in self.params.items()}
         elif params_type is None:
-            params = None
+            return None
         else:
             raise RuntimeError("Unexpected params type: %s" % params_type)
 
+    def _execute_query(self):
+        connection = connections[self.using]
+        params = self._adapted_params(connection)
         self.cursor = connection.cursor()
         self.cursor.execute(self.sql, params)
+
+    async def _aexecute_query(self):
+        connection = connections[self.using]
+        params = self._adapted_params(connection)
+        self.cursor = await connection.acursor()
+        await self.cursor.execute(self.sql, params)
+        return await self.cursor.fetchall()
 
 
 ExplainInfo = namedtuple("ExplainInfo", ("format", "options"))

@@ -282,57 +282,63 @@ class RawModelIterable(BaseIterable):
     """
 
     def __iter__(self):
+        query = self.queryset.query
+        query_iterator = iter(query)
+        try:
+            yield from self._instances(query_iterator)
+        finally:
+            # Done iterating the Query. If it has its own cursor, close it.
+            if hasattr(query, "cursor") and query.cursor:
+                query.cursor.close()
+
+    async def _aiter_native(self):
+        query = self.queryset.query
+        rows = await query._aexecute_query()
+        try:
+            for instance in self._instances(iter(rows)):
+                yield instance
+        finally:
+            await query.cursor.close()
+
+    def _instances(self, query_iterator):
         # Cache some things for performance reasons outside the loop.
         db = self.queryset.db
         query = self.queryset.query
         connection = connections[db]
         compiler = connection.ops.compiler("SQLCompiler")(query, connection, db)
-        query_iterator = iter(query)
-
-        try:
-            (
-                model_init_names,
-                model_init_pos,
-                annotation_fields,
-            ) = self.queryset.resolve_model_init_order()
-            model_cls = self.queryset.model
-            if any(
-                f.attname not in model_init_names for f in model_cls._meta.pk_fields
-            ):
-                raise exceptions.FieldDoesNotExist(
-                    "Raw query must include the primary key"
-                )
-            fields = [self.queryset.model_fields.get(c) for c in self.queryset.columns]
-            cols = [f.get_col(f.model._meta.db_table) if f else None for f in fields]
-            converters = compiler.get_converters(cols)
-            if converters:
-                query_iterator = compiler.apply_converters(query_iterator, converters)
-            if compiler.has_composite_fields(cols):
-                query_iterator = compiler.composite_fields_to_tuples(
-                    query_iterator, cols
-                )
-            fetch_mode = self.queryset._fetch_mode
-            # RemovedInDjango2028Warning: When the deprecation ends, remove
-            # this assignment and call
-            # model_cls.from_db(..., fetch_mode=fetch_mode) directly in the
-            # loop below.
-            from_db = _get_from_db(model_cls, fetch_mode)
-            peers = []
-            for values in query_iterator:
-                # Associate fields to values
-                model_init_values = [values[pos] for pos in model_init_pos]
-                instance = from_db(db, model_init_names, model_init_values)
-                if fetch_mode.track_peers:
-                    peers.append(weak_ref(instance))
-                    instance._state.peers = peers
-                if annotation_fields:
-                    for column, pos in annotation_fields:
-                        setattr(instance, column, values[pos])
-                yield instance
-        finally:
-            # Done iterating the Query. If it has its own cursor, close it.
-            if hasattr(query, "cursor") and query.cursor:
-                query.cursor.close()
+        (
+            model_init_names,
+            model_init_pos,
+            annotation_fields,
+        ) = self.queryset.resolve_model_init_order()
+        model_cls = self.queryset.model
+        if any(f.attname not in model_init_names for f in model_cls._meta.pk_fields):
+            raise exceptions.FieldDoesNotExist("Raw query must include the primary key")
+        fields = [self.queryset.model_fields.get(c) for c in self.queryset.columns]
+        cols = [f.get_col(f.model._meta.db_table) if f else None for f in fields]
+        converters = compiler.get_converters(cols)
+        if converters:
+            query_iterator = compiler.apply_converters(query_iterator, converters)
+        if compiler.has_composite_fields(cols):
+            query_iterator = compiler.composite_fields_to_tuples(query_iterator, cols)
+        fetch_mode = self.queryset._fetch_mode
+        # RemovedInDjango2028Warning: When the deprecation ends, remove
+        # this assignment and call
+        # model_cls.from_db(..., fetch_mode=fetch_mode) directly in the
+        # loop below.
+        from_db = _get_from_db(model_cls, fetch_mode)
+        peers = []
+        for values in query_iterator:
+            # Associate fields to values
+            model_init_values = [values[pos] for pos in model_init_pos]
+            instance = from_db(db, model_init_names, model_init_values)
+            if fetch_mode.track_peers:
+                peers.append(weak_ref(instance))
+                instance._state.peers = peers
+            if annotation_fields:
+                for column, pos in annotation_fields:
+                    setattr(instance, column, values[pos])
+            yield instance
 
 
 class ValuesIterable(BaseIterable):
@@ -3113,6 +3119,15 @@ class RawQuerySet:
         if self._prefetch_related_lookups and not self._prefetch_done:
             self._prefetch_related_objects()
 
+    async def _afetch_all(self):
+        if self._result_cache is None:
+            self._result_cache = [obj async for obj in RawModelIterable(self)]
+        if self._prefetch_related_lookups and not self._prefetch_done:
+            await aprefetch_related_objects(
+                self._result_cache, *self._prefetch_related_lookups
+            )
+            self._prefetch_done = True
+
     def __len__(self):
         self._fetch_all()
         return len(self._result_cache)
@@ -3129,7 +3144,10 @@ class RawQuerySet:
         # Remember, __aiter__ itself is synchronous, it's the thing it returns
         # that is async!
         async def generator():
-            await sync_to_async(self._fetch_all)()
+            if _use_native_async(self.db):
+                await self._afetch_all()
+            else:
+                await sync_to_async(self._fetch_all)()
             for item in self._result_cache:
                 yield item
 
