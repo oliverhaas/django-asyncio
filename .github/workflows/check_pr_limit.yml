@@ -15,6 +15,8 @@ permissions:
 jobs:
   pr_limit:
     name: Check contributor PR limit
+    # django-asyncio: the contributor PR policy is Django's, not the fork's.
+    if: github.repository == 'django/django'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -19,7 +19,8 @@ permissions:
 jobs:
   pr_quality:
     name: Run Quality Checks on a PR
-    if: github.event_name != 'schedule' || github.repository == 'django/django'
+    # django-asyncio: the contributor PR policy is Django's, not the fork's.
+    if: github.repository == 'django/django'
     runs-on: ubuntu-latest
     timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 5 }}
     steps:
