@@ -212,7 +212,6 @@ class Atomic(ContextDecorator):
         self.savepoint = savepoint
         self.durable = durable
         self._from_testcase = False
-        self._async_native = False
 
     def __call__(self, func):
         if not iscoroutinefunction(func):
@@ -364,9 +363,9 @@ class Atomic(ContextDecorator):
         # Off the native path (non-async backend, or running under
         # async_to_sync such as in a TestCase or a sync caller), the block's
         # ORM runs on the sync connection via sync_to_async, so drive the sync
-        # transaction in the parent thread. Remember the choice for __aexit__.
-        self._async_native = _use_native_async(self.using or DEFAULT_DB_ALIAS)
-        if not self._async_native:
+        # transaction in the parent thread. __aexit__() makes the same choice
+        # again, so concurrent entries of one instance don't share it.
+        if not _use_native_async(self.using or DEFAULT_DB_ALIAS):
             return await sync_to_async(self.__enter__)()
 
         connection = get_connection(self.using)
@@ -402,7 +401,9 @@ class Atomic(ContextDecorator):
             connection.atomic_blocks.append(self)
 
     async def __aexit__(self, exc_type, exc_value, traceback):
-        if not self._async_native:
+        from django.db.models.query import _use_native_async
+
+        if not _use_native_async(self.using or DEFAULT_DB_ALIAS):
             return await sync_to_async(self.__exit__)(exc_type, exc_value, traceback)
 
         connection = get_connection(self.using)

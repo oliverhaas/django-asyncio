@@ -617,6 +617,29 @@ class NativeAsyncAtomicTests(NativeAsyncTestMixin, TransactionTestCase):
         self.assertEqual(fields, [2])
         self.assertEqual(s2a, 0)
 
+    def test_atomic_decorator_runs_a_fallback_call_inside_a_native_call(self):
+        @transaction.atomic
+        async def create(field, during=None):
+            await SimpleModel.objects.acreate(field=field)
+            if during is not None:
+                await during()
+
+        def fallback_create():
+            try:
+                asgiref_sync.async_to_sync(create)(2)
+            finally:
+                connection.close()
+
+        async def body():
+            await create(
+                1, asgiref_sync.sync_to_async(fallback_create, thread_sensitive=False)
+            )
+
+        self._run_native(body)
+        self.assertEqual(
+            sorted(SimpleModel.objects.values_list("field", flat=True)), [1, 2]
+        )
+
     def test_atomic_nested_savepoint_native(self):
         from django.db import transaction
 
