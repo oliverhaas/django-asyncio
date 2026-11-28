@@ -740,10 +740,6 @@ class Collector:
                 setattr(instance, model._meta.pk.attname, None)
                 return count, {model._meta.label: count}
 
-        # transaction._async_atomic nests as a no-op when already inside an
-        # async transaction (e.g. a related manager's aset/aclear), so deletes
-        # invoked from those paths join the enclosing transaction. Phase 5
-        # replaces it with a full async atomic().
         async with transaction._async_atomic(using=self.using):
             for model, obj in self.instances_with_model():
                 if not model._meta.auto_created:
