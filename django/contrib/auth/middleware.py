@@ -96,6 +96,15 @@ class LoginRequiredMiddleware:
 
         return self.handle_no_permission(request, view_func)
 
+    async def aprocess_view(self, request, view_func, view_args, view_kwargs):
+        if not getattr(view_func, "login_required", True):
+            return None
+
+        if (await request.auser()).is_authenticated:
+            return None
+
+        return self.handle_no_permission(request, view_func)
+
     def get_login_url(self, view_func):
         login_url = getattr(view_func, "login_url", None) or settings.LOGIN_URL
         if not login_url:

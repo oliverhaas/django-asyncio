@@ -1,7 +1,8 @@
 from io import BytesIO
 from types import SimpleNamespace
+from unittest import mock
 
-from asgiref.sync import iscoroutinefunction
+from asgiref.sync import SyncToAsync, iscoroutinefunction
 
 from django.conf import settings
 from django.contrib.auth.middleware import (
@@ -165,6 +166,27 @@ class TestLoginRequiredMiddlewareAsync(TestCase):
         await self.async_client.aforce_login(self.user)
         response = await self.async_client.get("/protected_view/")
         self.assertEqual(response.status_code, 200)
+
+    async def test_protected_view_checks_the_user_natively(self):
+        await self.async_client.aforce_login(self.user)
+        calls = []
+        original = SyncToAsync.__call__
+
+        async def tracking(self, *args, **kwargs):
+            calls.append(self.func)
+            return await original(self, *args, **kwargs)
+
+        with mock.patch.object(SyncToAsync, "__call__", tracking):
+            response = await self.async_client.get("/protected_view/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [
+                func
+                for func in calls
+                if isinstance(getattr(func, "__self__", None), LoginRequiredMiddleware)
+            ],
+            [],
+        )
 
     def test_async_get_response_marks_coroutine(self):
         # No process_request/process_response, but the hybrid scaffolding still
