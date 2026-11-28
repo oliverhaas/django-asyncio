@@ -48,7 +48,7 @@ class CascadeChild(CascadeBase):
 
 
 class Tag(models.Model):
-    content_type = models.ForeignKey(ContentType, models.CASCADE)
+    content_type = models.ForeignKey(ContentType, models.CASCADE, related_name="+")
     object_id = models.PositiveIntegerField()
     content_object = GenericForeignKey()
 
