@@ -37,6 +37,7 @@ from .models import (
     DBDefaultOneToOnePK,
     DBDefaultPK,
     ManyToManyModel,
+    NullableRef,
     OrderedChild,
     RelatedModel,
     RestrictedRef,
@@ -789,4 +790,22 @@ class NativeAsyncCollectorTests(NativeAsyncTestMixin, TransactionTestCase):
         self.assertEqual(result, (2, {"async.OrderedChild": 2}))
         self.assertEqual(len(queries), 1)
         self.assertTrue(queries[0].startswith("DELETE"))
+        self.assertEqual(s2a, 0)
+
+    def test_set_null_updates_without_fetching(self):
+        simple = SimpleModel.objects.create(field=1)
+        ref = NullableRef.objects.create(simple=simple)
+
+        async def body():
+            with record_queries() as queries:
+                await simple.adelete()
+            return queries
+
+        queries, s2a = self._run_native(body)
+        ref.refresh_from_db()
+        self.assertIsNone(ref.simple_id)
+        self.assertEqual(
+            [q for q in queries if q.startswith("SELECT") and "nullableref" in q],
+            [],
+        )
         self.assertEqual(s2a, 0)

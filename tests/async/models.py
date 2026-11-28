@@ -56,3 +56,7 @@ class Tag(models.Model):
 class RestrictedRef(models.Model):
     related = models.ForeignKey(RelatedModel, models.RESTRICT)
     simple = models.ForeignKey(SimpleModel, models.CASCADE)
+
+
+class NullableRef(models.Model):
+    simple = models.ForeignKey(SimpleModel, models.SET_NULL, null=True)

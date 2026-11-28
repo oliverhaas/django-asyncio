@@ -666,10 +666,16 @@ class Collector:
             if self.can_fast_delete(related_model, from_field=field):
                 model_fast_deletes[related_model].append(field)
                 continue
+            lazy_sub_objs = getattr(on_delete, "lazy_sub_objs", False)
             batches = self.get_del_batches(new_objs, [field])
             for batch in batches:
-                sub_objs = await self.arelated_objects(related_model, [field], batch)
-                if getattr(on_delete, "lazy_sub_objs", False) or sub_objs:
+                if lazy_sub_objs:
+                    sub_objs = self.related_objects(related_model, [field], batch)
+                else:
+                    sub_objs = await self.arelated_objects(
+                        related_model, [field], batch
+                    )
+                if lazy_sub_objs or sub_objs:
                     try:
                         on_delete(self, field, sub_objs, self.using)
                     except ProtectedError as error:
