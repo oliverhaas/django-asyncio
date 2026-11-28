@@ -15,6 +15,7 @@ now.
 
 import asyncio
 import contextlib
+import json
 import unittest
 
 from asgiref import sync as asgiref_sync
@@ -481,6 +482,16 @@ class NativeAsyncReadTests(NativeAsyncTestMixin, TransactionTestCase):
         self.assertEqual(dicts, [{"field": 1}, {"field": 2}, {"field": 3}])
         self.assertEqual(tuples, [(1,), (2,), (3,)])
         self.assertEqual(flat, [1, 2, 3])
+        self.assertEqual(s2a, 0)
+
+    def test_aexplain_native(self):
+        async def body():
+            qs = SimpleModel.objects.filter(field=1)
+            return await qs.aexplain(), await qs.aexplain(format="json")
+
+        (text, json_plan), s2a = self._run_native(body)
+        self.assertIn("async_simplemodel", text)
+        self.assertIn("Plan", json.loads(json_plan)[0])
         self.assertEqual(s2a, 0)
 
 

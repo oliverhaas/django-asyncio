@@ -1809,7 +1809,12 @@ class SQLCompiler:
         return results
 
     def explain_query(self):
-        result = list(self.execute_sql())
+        return self._explain_lines(list(self.execute_sql()))
+
+    async def aexplain_query(self):
+        return list(self._explain_lines(await self.aexecute_sql()))
+
+    def _explain_lines(self, result):
         # Some backends return 1 item tuples with strings, and others return
         # tuples with integers and strings. Flatten them out into strings.
         format_ = self.query.explain_info.format

@@ -719,7 +719,7 @@ class Query(BaseExpression):
         compiler = q.get_compiler(using=using)
         return await compiler.ahas_results()
 
-    def explain(self, using, format=None, **options):
+    def _explain_compiler(self, using, format, options):
         q = self.clone()
         for option_name in options:
             if (
@@ -728,8 +728,15 @@ class Query(BaseExpression):
             ):
                 raise ValueError(f"Invalid option name: {option_name!r}.")
         q.explain_info = ExplainInfo(format, options)
-        compiler = q.get_compiler(using=using)
+        return q.get_compiler(using=using)
+
+    def explain(self, using, format=None, **options):
+        compiler = self._explain_compiler(using, format, options)
         return "\n".join(compiler.explain_query())
+
+    async def aexplain(self, using, format=None, **options):
+        compiler = self._explain_compiler(using, format, options)
+        return "\n".join(await compiler.aexplain_query())
 
     def combine(self, rhs, connector):
         """

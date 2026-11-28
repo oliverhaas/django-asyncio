@@ -2056,7 +2056,9 @@ class QuerySet(AltersData):
         return self.query.explain(using=self.db, format=format, **options)
 
     async def aexplain(self, *, format=None, **options):
-        return await sync_to_async(self.explain)(format=format, **options)
+        if not _use_native_async(self.db):
+            return await sync_to_async(self.explain)(format=format, **options)
+        return await self.query.aexplain(using=self.db, format=format, **options)
 
     ##################################################
     # PUBLIC METHODS THAT RETURN A QUERYSET SUBCLASS #
