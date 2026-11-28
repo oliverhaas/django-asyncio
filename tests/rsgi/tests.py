@@ -54,7 +54,7 @@ class FakeProtocol:
 class RSGIHandlerTests(SimpleTestCase):
     def setUp(self):
         request_started.disconnect(close_old_connections)
-        self.addCleanup(request_started.connect, close_old_connections)
+        self.addCleanup(request_started.connect, close_old_connections, run_async=False)
 
     def track_request_finished(self):
         senders = []

@@ -1770,7 +1770,7 @@ class BaseMemcachedTests(SerializeMixin, BaseCacheTests):
                 signals.request_finished.send(self.__class__)
                 self.assertIs(mock_disconnect.called, self.should_disconnect_on_close)
         finally:
-            signals.request_finished.connect(close_old_connections)
+            signals.request_finished.connect(close_old_connections, run_async=False)
 
     def test_set_many_returns_failing_keys(self):
         def fail_set_multi(mapping, *args, **kwargs):
