@@ -22,13 +22,8 @@ source revision the artifacts were built from.
 To use this file, you will need a working install of PGP or other
 compatible public-key encryption software. You will also need to have
 the Django release manager's public key in your keyring. This key has
-the ID ``{pgp_key_id}`` and can be imported from the MIT
-keyserver, for example, if using the open-source GNU Privacy Guard
-implementation of PGP:
-
-    gpg --keyserver pgp.mit.edu --recv-key {pgp_key_id}
-
-or via the GitHub API:
+the ID ``{pgp_key_id}`` and can be imported from GitHub, for example, if
+using the open-source GNU Privacy Guard implementation of PGP:
 
     curl {pgp_key_url} | gpg --import -
 
@@ -67,7 +62,7 @@ SHA256 checksums
 Git tag
 =======
 
-{commit_hash}  {django_version}
+The {django_version} tag points to commit {commit_hash}.
 """
 
 
@@ -84,6 +79,12 @@ def do_checksum(checksum_algo, release_file, dist_path):
 
 def get_commit_hash():
     return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+
+
+def get_commit_timestamp():
+    return subprocess.check_output(
+        ["git", "log", "HEAD", "-1", r"--pretty=%ct"], text=True
+    ).strip()
 
 
 def parse_major_version(django_version):
@@ -154,14 +155,19 @@ def main():
     assert (
         pgp_key_url
     ), "Missing PGP_KEY_URL: Set this env var to your PGP public key URL."
-    assert dest_folder and os.path.exists(
-        dest_folder
+    assert (
+        (dest_folder := os.getenv("DEST_FOLDER"))
+        and (dest_folder := os.path.expanduser(dest_folder))
+        and os.path.exists(dest_folder)
     ), "Missing DEST_FOLDER: Set this env var to the path to place the artifacts."
 
     # Ensure the working directory is clean.
     subprocess.call(["git", "clean", "-fdx"])
 
     commit_hash = get_commit_hash()
+    commit_timestamp = get_commit_timestamp()
+    assert commit_timestamp
+    os.environ["SOURCE_DATE_EPOCH"] = commit_timestamp
 
     django_repo_path = os.path.abspath(os.path.curdir)
     dist_path = os.path.join(django_repo_path, "dist")

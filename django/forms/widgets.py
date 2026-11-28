@@ -152,13 +152,13 @@ class Media:
 
     @staticmethod
     def _normalize_js(js):
-        return [Script(path) if isinstance(path, str) else path for path in js]
+        return [(path if hasattr(path, "__html__") else Script(path)) for path in js]
 
     @staticmethod
     def _normalize_css(css):
         return {
             medium: [
-                Stylesheet(path, media=medium) if isinstance(path, str) else path
+                (path if hasattr(path, "__html__") else Stylesheet(path, media=medium))
                 for path in paths
             ]
             for medium, paths in css.items()
@@ -262,6 +262,8 @@ class Media:
             return list(dict.fromkeys(chain.from_iterable(filter(None, lists))))
 
     def __add__(self, other):
+        if not isinstance(other, Media):
+            return NotImplemented
         combined = Media()
         combined._css_lists = self._css_lists[:]
         combined._js_lists = self._js_lists[:]
@@ -343,7 +345,14 @@ class Widget(metaclass=MediaDefiningClass):
         """
         Return a value as it should appear when rendered in a template.
         """
-        if value == "" or value is None:
+        from django.db.models.expressions import DatabaseDefault
+
+        if (
+            value == ""
+            or value is None
+            # Empty value when db_default is used.
+            or isinstance(value, DatabaseDefault)
+        ):
             return None
         if self.is_localized:
             return formats.localize_input(value)
@@ -637,6 +646,7 @@ class ClearableFileInput(FileInput):
 
 class Textarea(Widget):
     template_name = "django/forms/widgets/textarea.html"
+    input_type = "textarea"
 
     def __init__(self, attrs=None):
         # Use slightly better defaults than HTML's 20x2 box

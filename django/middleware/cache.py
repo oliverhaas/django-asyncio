@@ -41,6 +41,8 @@ More details about how the caching works:
 * This middleware also sets ETag, Last-Modified, Expires and Cache-Control
   headers on the response object.
 
+* If the request had an Authorization header and the response was not marked
+  "Cache-Control: public", the response will vary on Authorization.
 """
 
 import time
@@ -52,14 +54,18 @@ from django.core.cache import DEFAULT_CACHE_ALIAS, caches
 from django.utils.cache import (
     _generate_cache_header_key,
     _generate_cache_key,
-    cc_delim_re,
     get_cache_key,
     get_max_age,
     has_vary_header,
     learn_cache_key,
     patch_response_headers,
+    patch_vary_headers,
 )
-from django.utils.http import parse_http_date_safe
+from django.utils.http import (
+    parse_http_date_safe,
+    split_directive_names,
+    split_header_value,
+)
 
 
 async def _alearn_cache_key(request, response, cache_timeout, key_prefix, cache):
@@ -81,7 +87,7 @@ async def _alearn_cache_key(request, response, cache_timeout, key_prefix, cache)
         # in that case and would result in storing the same content under
         # multiple keys in the cache. See #18191 for details.
         headerlist = []
-        for header in cc_delim_re.split(response.headers["Vary"]):
+        for header in split_header_value(response.headers["Vary"]):
             header = header.upper().replace("-", "_")
             if header != "ACCEPT_LANGUAGE" or not is_accept_language_redundant:
                 headerlist.append("HTTP_" + header)
@@ -180,25 +186,34 @@ class UpdateCacheMiddleware:
         if response.streaming or response.status_code not in (200, 304):
             return False
         # Don't cache responses that set a user-specific (and maybe security
-        # sensitive) cookie in response to a cookie-less request.
-        if (
-            not request.COOKIES
-            and response.cookies
-            and has_vary_header(response, "Cookie")
-        ):
+        # sensitive) cookie while varying on Cookie.
+        if response.cookies and has_vary_header(response, "Cookie"):
             return False
         # Don't cache responses when the Cache-Control header is set to
-        # private, no-cache, or no-store.
-        cache_control = response.get("Cache-Control", ())
-        if any(
-            directive in cache_control
-            for directive in ("private", "no-cache", "no-store")
-        ):
+        # private, no-cache, or no-store. Qualified forms like
+        # `private="Set-Cookie"` reduce to their directive name and match too.
+        cache_control_parts = set(
+            split_directive_names(response.get("Cache-Control", ""))
+        )
+        if cache_control_parts.intersection({"private", "no-cache", "no-store"}):
             return False
         # Don't cache responses when the Vary header contains '*'.
         if has_vary_header(response, "*"):
             return False
         return True
+
+    @staticmethod
+    def _patch_vary_authorization(request, response):
+        """
+        Make the response vary on Authorization if the request bears that
+        header, unless allowed by "public" per RFC 9111, Section 3.5. No
+        exceptions are made for "s-maxage" and "must-revalidate" since these
+        are not currently implemented by Django.
+        """
+        if request.headers.get("Authorization") and "public" not in set(
+            split_directive_names(response.get("Cache-Control", ""))
+        ):
+            patch_vary_headers(response, ("Authorization",))
 
     def process_response(self, request, response):
         """Set the cache, if needed."""
@@ -209,6 +224,7 @@ class UpdateCacheMiddleware:
         if timeout is None:
             return response
         patch_response_headers(response, timeout)
+        self._patch_vary_authorization(request, response)
         if timeout and response.status_code == 200:
             cache_key = learn_cache_key(
                 request, response, timeout, self.key_prefix, cache=self.cache
@@ -230,6 +246,7 @@ class UpdateCacheMiddleware:
         if timeout is None:
             return response
         patch_response_headers(response, timeout)
+        self._patch_vary_authorization(request, response)
         if timeout and response.status_code == 200:
             cache = self.cache
             cache_key = await _alearn_cache_key(

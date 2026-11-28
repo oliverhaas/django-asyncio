@@ -289,10 +289,6 @@ button {
         flex: 0 1 auto;
     }
 
-    .stacked select {
-        margin-bottom: 0;
-    }
-
     .stacked .selector-available,
     .stacked .selector-chosen {
         width: auto;
@@ -301,6 +297,7 @@ button {
     .stacked ul.selector-chooser {
         padding: 0 2px;
         transform: none;
+        margin: 10px auto;
     }
 
     .stacked .selector-chooser li {
@@ -372,10 +369,6 @@ button {
     }
 
     /* Docs */
-
-    .module table.xfull {
-        width: 100%;
-    }
 
     pre.literal-block {
         overflow: auto;
@@ -571,6 +564,7 @@ button {
         height: 30px;
         padding: 0 2px;
         transform: none;
+        margin: auto;
     }
 
     .selector ul.selector-chooser li {

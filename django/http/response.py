@@ -7,7 +7,9 @@ import re
 import sys
 import time
 import warnings
+from contextlib import aclosing
 from email.header import Header
+from functools import cached_property
 from http.client import responses
 from urllib.parse import urlsplit
 
@@ -19,19 +21,17 @@ from django.core.exceptions import DisallowedRedirect
 from django.core.serializers.json import DjangoJSONEncoder
 from django.http.cookie import SimpleCookie
 from django.utils import timezone
+from django.utils.asyncio import maybe_aclosing
 from django.utils.datastructures import CaseInsensitiveMapping
-from django.utils.deprecation import (
-    RemovedInDjango71Warning,
-    django_file_prefixes,
-)
+from django.utils.deprecation import RemovedInDjango2029Warning
 from django.utils.encoding import iri_to_uri
-from django.utils.functional import cached_property
 from django.utils.http import (
     MAX_URL_REDIRECT_LENGTH,
     content_disposition_header,
     http_date,
 )
 from django.utils.regex_helper import _lazy_re_compile
+from django.utils.warnings import django_file_prefixes
 
 _charset_from_content_type_re = _lazy_re_compile(
     r";\s*charset=(?P<charset>[^\s;]+)", re.I
@@ -291,23 +291,27 @@ class HttpResponseBase:
         self.headers.setdefault(key, value)
 
     def set_signed_cookie(self, key, value, salt="", **kwargs):
-        value = signing.get_cookie_signer(salt=key + salt).sign(value)
+        value = signing.get_cookie_signer(
+            salt=signing._cookie_signer_salt(key, salt)
+        ).sign(value)
         return self.set_cookie(key, value, **kwargs)
 
     def delete_cookie(self, key, path="/", domain=None, samesite=None):
         # Browsers can ignore the Set-Cookie header if the cookie doesn't use
-        # the secure flag and:
-        # - the cookie name starts with "__Host-" or "__Secure-", or
+        # the secure flag and either:
+        # - the cookie name starts with "__Host-", "__Secure-", or "__Http-"
         # - the samesite is "none".
-        secure = key.startswith(("__Secure-", "__Host-")) or (
+        secure = key.startswith(("__Secure-", "__Host-", "__Http-")) or (
             samesite and samesite.lower() == "none"
         )
+        httponly = key.startswith(("__Http-", "__Host-Http-"))
         self.set_cookie(
             key,
             max_age=0,
             path=path,
             domain=domain,
             secure=secure,
+            httponly=httponly,
             expires="Thu, 01 Jan 1970 00:00:00 GMT",
             samesite=samesite,
         )
@@ -503,8 +507,9 @@ class StreamingHttpResponse(HttpResponseBase):
             _iterator = self._iterator
 
             async def awrapper():
-                async for part in _iterator:
-                    yield self.make_bytes(part)
+                async with maybe_aclosing(_iterator) as it:
+                    async for part in it:
+                        yield self.make_bytes(part)
 
             return awrapper()
         else:
@@ -539,16 +544,18 @@ class StreamingHttpResponse(HttpResponseBase):
             # async iterator. Consume in async_to_sync and map back.
             async def to_list(_iterator):
                 as_list = []
-                async for chunk in _iterator:
-                    as_list.append(chunk)
+                async with maybe_aclosing(_iterator) as it:
+                    async for chunk in it:
+                        as_list.append(chunk)
                 return as_list
 
             return map(self.make_bytes, iter(async_to_sync(to_list)(self._iterator)))
 
     async def __aiter__(self):
         try:
-            async for part in self.streaming_content:
-                yield part
+            async with aclosing(aiter(self.streaming_content)) as content:
+                async for part in content:
+                    yield part
         except TypeError:
             warnings.warn(
                 "StreamingHttpResponse must consume synchronous iterators in order to "
@@ -756,13 +763,11 @@ class JsonResponse(HttpResponse):
     """
     An HTTP response class that consumes data to be serialized to JSON.
 
-    :param data: Data to be dumped into json. By default only ``dict`` objects
-      are allowed to be passed due to a security flaw before ECMAScript 5. See
-      the ``safe`` parameter for more information.
+    :param data: Data to be dumped into json.
     :param encoder: Should be a json encoder class. Defaults to
       ``django.core.serializers.json.DjangoJSONEncoder``.
     :param safe: Controls if only ``dict`` objects may be serialized. Defaults
-      to ``True``.
+      to ``False``.
     :param json_dumps_params: A dictionary of kwargs passed to json.dumps().
     """
 
@@ -770,21 +775,22 @@ class JsonResponse(HttpResponse):
         self,
         data,
         encoder=DjangoJSONEncoder,
-        # RemovedInDjango71Warning: Remove the safe parameter.
+        # RemovedInDjango2029Warning: Remove the safe parameter from here and
+        # the docstring.
         safe=None,
         json_dumps_params=None,
         **kwargs,
     ):
-        # RemovedInDjango71Warning.
+        # RemovedInDjango2029Warning.
         if safe is None:
             safe = False
         else:
             warnings.warn(
                 "The safe parameter is deprecated.",
-                category=RemovedInDjango71Warning,
+                category=RemovedInDjango2029Warning,
                 skip_file_prefixes=django_file_prefixes(),
             )
-        # RemovedInDjango71Warning.
+        # RemovedInDjango2029Warning.
         if safe and not isinstance(data, dict):
             raise TypeError(
                 "In order to allow non-dict objects to be serialized set the "

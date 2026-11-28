@@ -2,6 +2,7 @@ import codecs
 import copy
 import operator
 import os
+from functools import cached_property
 from io import BytesIO
 from itertools import chain
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit
@@ -27,7 +28,6 @@ from django.utils.datastructures import (
     MultiValueDict,
 )
 from django.utils.encoding import escape_uri_path, iri_to_uri
-from django.utils.functional import cached_property
 from django.utils.http import is_same_domain, parse_header_parameters
 from django.utils.regex_helper import _lazy_re_compile
 
@@ -96,12 +96,16 @@ class HttpRequest:
         Return a list of MediaType instances, in order of preference (quality).
         """
         header_value = self.headers.get("Accept", "*/*")
+        media_types = []
+        for token in header_value.split(","):
+            token = token.strip()
+            try:
+                if token and (media_type := MediaType(token)).quality != 0:
+                    media_types.append(media_type)
+            except ValueError:
+                continue
         return sorted(
-            (
-                media_type
-                for token in header_value.split(",")
-                if token.strip() and (media_type := MediaType(token)).quality != 0
-            ),
+            media_types,
             key=operator.attrgetter("quality", "specificity"),
             reverse=True,
         )
@@ -250,8 +254,8 @@ class HttpRequest:
             else:
                 raise
         try:
-            value = signing.get_cookie_signer(salt=key + salt).unsign(
-                cookie_value, max_age=max_age
+            value = signing._unsign_cookie(
+                cookie_value, cookie_name=key, salt=salt, max_age=max_age
             )
         except signing.BadSignature:
             if default is not RAISE_ERROR:
@@ -404,10 +408,16 @@ class HttpRequest:
                     "You cannot access body after reading from request's data stream"
                 )
 
+            # Make Content-Length fall back to 0 if malformed (e.g. ASGIRequest
+            # comma-joins duplicate Content-Length headers).
+            try:
+                content_length = int(self.META.get("CONTENT_LENGTH") or 0)
+            except (ValueError, TypeError):
+                content_length = 0
             # Limit the maximum request data size that will be handled
             # in-memory. Reject early when Content-Length is present and
             # already exceeds the limit, avoiding reading the body at all.
-            self._check_data_too_big(int(self.META.get("CONTENT_LENGTH") or 0))
+            self._check_data_too_big(content_length)
 
             # Content-Length can be absent or understated (e.g.
             # `Transfer-Encoding: chunked` on ASGI), so for seekable

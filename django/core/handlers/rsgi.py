@@ -22,6 +22,7 @@ import sys
 import traceback
 from collections import defaultdict
 from contextlib import aclosing
+from functools import cached_property
 
 from asgiref.sync import ThreadSensitiveContext
 
@@ -39,7 +40,6 @@ from django.http import (
     parse_cookie,
 )
 from django.urls import set_script_prefix
-from django.utils.functional import cached_property
 
 logger = logging.getLogger("django.request")
 

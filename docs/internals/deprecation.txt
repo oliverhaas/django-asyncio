@@ -7,18 +7,43 @@ in a backward incompatible way, following their deprecation, as per the
 :ref:`deprecation policy <internal-release-deprecation-policy>`. More details
 about each item can often be found in the release notes of two versions prior.
 
-.. _deprecation-removed-in-7.1:
+.. _deprecation-removed-in-2029:
 
-7.1
----
+2029
+----
 
 See the :ref:`Django 6.2 release notes <deprecated-features-6.2>` for more
 details on these changes.
 
-.. _deprecation-removed-in-7.0:
+* The ``django.utils.deprecation.MiddlewareMixin`` import path will be removed.
+  Use ``django.middleware.MiddlewareMixin`` instead.
 
-7.0
----
+* The ``safe`` parameter of :class:`~django.http.JsonResponse` will be removed.
+
+* Calling ``QuerySet.aiterator()`` after ``prefetch_related()`` without
+  providing a ``chunk_size`` will raise :exc:`ValueError`.
+
+* The :class:`~django.db.models.functions.Extract` and
+  :class:`~django.db.models.functions.Trunc` database functions will capture
+  the current timezone in migrations when the ``tzinfo`` argument is omitted
+  and :setting:`USE_TZ` is ``True``.
+
+* The undocumented ``EmailValidator.validate_domain_part()`` method will be
+  removed.
+
+* ``django.utils.functional.cached_property`` will be removed.
+
+* The ``allow_multiline_tags`` transitional template engine option will be
+  removed.
+
+* Support for passing table names as command-line arguments to
+  :cli:`createcachetable` will be removed. Configure cache tables in the
+  :setting:`CACHES` setting instead.
+
+.. _deprecation-removed-in-2028:
+
+2028
+----
 
 See the :ref:`Django 6.0 release notes <deprecated-features-6.0>` for more
 details on these changes.
@@ -76,6 +101,9 @@ details on these changes.
 
 * The ``USE_BLANK_CHOICE_DASH`` transitional setting will be removed.
 
+* The ``SIGNED_COOKIE_LEGACY_SALT_FALLBACK`` transitional setting will be
+  removed.
+
 * The ``Field.get_placeholder_sql`` shim over the deprecated
   ``get_placeholder`` method will be removed.
 
@@ -115,6 +143,9 @@ details on these changes.
   ``django.core.signing.base64_hmac()`` will change from ``"sha1"`` to
   ``"sha256"``.
 
+* Calling :meth:`.QuerySet.select_related` without arguments will raise
+  :exc:`TypeError`.
+
 * :meth:`.QuerySet.select_related` will raise :exc:`TypeError` if passed
   ``True`` rather than :exc:`AttributeError`.
 
@@ -136,6 +167,19 @@ details on these changes.
 
 * The ``django.db.transaction.savepoint()`` alias to
   ``django.db.transaction.savepoint_create()`` will be removed.
+
+* Support for ``Model.from_db()`` methods that do not accept the
+  ``fetch_mode`` keyword argument will be removed.
+
+See the :ref:`Django 6.2 release notes <deprecated-features-6.2>` for more
+details on these changes.
+
+* ``django.VERSION`` will have four components, ``(year, patch, status,
+  iteration)``, as calendar versions have no minor component. Indexing it
+  from its third component on, reading it in a way which depends on its
+  length, and comparing it against three or more components are all
+  deprecated. Use the ``.feature``, ``.patch``, ``.status``, and
+  ``.iteration`` attributes instead.
 
 .. _deprecation-removed-in-6.1:
 
@@ -1043,7 +1087,7 @@ details on these changes.
   ``BaseMemcachedCache._get_memcache_timeout()`` method to
   ``get_backend_timeout()`` will be removed.
 
-* The ``--natural`` and ``-n`` options for :djadmin:`dumpdata` will be removed.
+* The ``--natural`` and ``-n`` options for :cli:`dumpdata` will be removed.
 
 * The ``use_natural_keys`` argument for ``serializers.serialize()`` will be
   removed.

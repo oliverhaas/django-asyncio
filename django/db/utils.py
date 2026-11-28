@@ -1,5 +1,6 @@
-import asyncio
+import inspect
 import pkgutil
+from functools import cached_property
 from importlib import import_module
 
 from django.conf import settings
@@ -8,7 +9,6 @@ from django.core.exceptions import ImproperlyConfigured
 # For backwards compatibility with Django < 3.2
 from django.utils.connection import ConnectionDoesNotExist  # NOQA: F401
 from django.utils.connection import BaseConnectionHandler
-from django.utils.functional import cached_property
 from django.utils.module_loading import import_string
 
 DEFAULT_DB_ALIAS = "default"
@@ -97,7 +97,7 @@ class DatabaseErrorWrapper:
     def __call__(self, func):
         # Note that we are intentionally not using @wraps here for performance
         # reasons. Refs #21109.
-        if asyncio.iscoroutinefunction(func):
+        if inspect.iscoroutinefunction(func):
 
             async def ainner(*args, **kwargs):
                 with self:
