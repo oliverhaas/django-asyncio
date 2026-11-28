@@ -71,6 +71,10 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      memcached:
+        image: memcached:1.6-alpine
+        ports:
+          - 11211:11211
     steps:
       - uses: actions/checkout@v7
         with:
@@ -79,8 +83,10 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
-      - name: Install libmemcached-dev for pylibmc
-        run: sudo apt-get install -y libmemcached-dev
+      - name: Install system packages
+        run: |
+          sudo apt update
+          xargs -a .github/workflows/data/apt-packages.txt sudo apt install -y --no-install-recommends
 
       - name: Install dependencies
         run: |
