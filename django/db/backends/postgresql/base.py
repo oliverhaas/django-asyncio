@@ -614,6 +614,9 @@ class DatabaseWrapper(BaseDatabaseWrapper):
 
     @cached_property
     def pg_version(self):
+        # Set by aget_new_connection(): async code can't open a sync cursor.
+        if self._pg_version is not None:
+            return self._pg_version
         with self.temporary_connection():
             return self.connection.info.server_version
 
@@ -667,6 +670,7 @@ class DatabaseWrapper(BaseDatabaseWrapper):
             connection = await self.Database.AsyncConnection.connect(**conn_params)
         if set_isolation_level:
             await connection.set_isolation_level(self.isolation_level)
+        self._pg_version = connection.info.server_version
         return connection
 
     async def aensure_timezone(self):

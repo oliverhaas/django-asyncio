@@ -1,0 +1,36 @@
+import unittest
+
+from django.db import connection
+from django.test import SimpleTestCase
+
+try:
+    from django.db.backends.postgresql.psycopg_any import is_psycopg3
+except ImportError:
+    is_psycopg3 = False
+
+
+def async_connection_copy(**options):
+    new_connection = connection.copy()
+    new_connection.settings_dict["OPTIONS"] = {
+        **new_connection.settings_dict["OPTIONS"],
+        "pool": False,
+        **options,
+    }
+    return new_connection
+
+
+@unittest.skipUnless(connection.vendor == "postgresql", "PostgreSQL tests")
+@unittest.skipUnless(is_psycopg3, "Async connections require psycopg >= 3.")
+class AsyncConnectionTests(SimpleTestCase):
+    databases = {"default"}
+
+    async def test_features_after_async_connect(self):
+        new_connection = async_connection_copy()
+        try:
+            await new_connection.aensure_connection()
+            server_version = new_connection.async_connection.info.server_version
+            self.assertIs(
+                new_connection.features.is_postgresql_17, server_version >= 170000
+            )
+        finally:
+            await new_connection.aclose()
