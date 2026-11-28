@@ -609,7 +609,7 @@ class Collector:
             return
         await self._acollect_added(new_objs, collect_related, keep_parents)
         if fail_on_restricted:
-            self._raise_for_restricted(new_objs[0].__class__)
+            await self._araise_for_restricted(new_objs[0].__class__)
 
     async def _acollect_added(self, new_objs, collect_related, keep_parents):
         """The part of collect() that runs after the objects are added."""
@@ -690,11 +690,18 @@ class Collector:
         # Process related objects queued by the on_delete handlers above.
         await self._drain_pending_collects()
 
-    def _raise_for_restricted(self, model):
+    async def _araise_for_restricted(self, model):
         for related_model, instances in self.data.items():
             self.clear_restricted_objects_from_set(related_model, instances)
         for qs in self.fast_deletes:
-            self.clear_restricted_objects_from_queryset(qs.model, qs)
+            if qs.model in self.restricted_objects:
+                pks = [
+                    obj.pk
+                    for objs in self.restricted_objects[qs.model].values()
+                    for obj in objs
+                ]
+                objs = {obj async for obj in qs.filter(pk__in=pks)}
+                self.clear_restricted_objects_from_set(qs.model, objs)
         if self.restricted_objects.values():
             restricted_objects = defaultdict(list)
             for related_model, fields in self.restricted_objects.items():

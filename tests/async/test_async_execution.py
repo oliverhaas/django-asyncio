@@ -38,6 +38,7 @@ from .models import (
     ManyToManyModel,
     OrderedChild,
     RelatedModel,
+    RestrictedRef,
     SimpleModel,
     Tag,
 )
@@ -740,4 +741,23 @@ class NativeAsyncCollectorTests(NativeAsyncTestMixin, TransactionTestCase):
         )
         self.assertIs(CascadeBase.objects.exists(), False)
         self.assertIs(Tag.objects.exists(), False)
+        self.assertEqual(s2a, 0)
+
+    def test_restricted_rows_deleted_through_a_cascade(self):
+        simple = SimpleModel.objects.create(field=1)
+        related = RelatedModel.objects.create(simple=simple)
+        RestrictedRef.objects.create(related=related, simple=simple)
+
+        async def body():
+            return await simple.adelete()
+
+        (count, per_model), s2a = self._run_native(body)
+        self.assertEqual(
+            per_model,
+            {
+                "async.SimpleModel": 1,
+                "async.RelatedModel": 1,
+                "async.RestrictedRef": 1,
+            },
+        )
         self.assertEqual(s2a, 0)

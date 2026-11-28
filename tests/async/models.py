@@ -51,3 +51,8 @@ class Tag(models.Model):
     content_type = models.ForeignKey(ContentType, models.CASCADE)
     object_id = models.PositiveIntegerField()
     content_object = GenericForeignKey()
+
+
+class RestrictedRef(models.Model):
+    related = models.ForeignKey(RelatedModel, models.RESTRICT)
+    simple = models.ForeignKey(SimpleModel, models.CASCADE)
