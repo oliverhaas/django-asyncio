@@ -541,6 +541,48 @@ class NativeAsyncPrefetchTests(TransactionTestCase):
         result = self.assertParity(sync_func, async_func)
         self.assertEqual(result[2], ("Emily", ["Poems", "Wuthering Heights"]))
 
+    def test_values_rows_skip_the_prefetch(self):
+        rows = {
+            "values": lambda qs: qs.values("name"),
+            "values_list": lambda qs: qs.values_list("name"),
+            "flat": lambda qs: qs.values_list("name", flat=True),
+            "named": lambda qs: qs.values_list("name", named=True),
+        }
+        for name, make_rows in rows.items():
+            with self.subTest(name):
+
+                def make_queryset(make_rows=make_rows):
+                    queryset = Author.objects.prefetch_related("books")
+                    return make_rows(queryset.order_by("name"))
+
+                self.assertPrefetchParity(make_queryset, list)
+
+    def test_instances_in_a_set_or_without_a_database(self):
+        def walk(authors):
+            return sorted(
+                (a.name, sorted(b.title for b in a.books.all())) for a in authors
+            )
+
+        pks_and_names = list(Author.objects.values_list("pk", "name"))
+
+        def unsaved():
+            return [Author(pk=pk, name=name) for pk, name in pks_and_names]
+
+        def sync_func():
+            instance_lists = [set(Author.objects.all()), unsaved()]
+            for instances in instance_lists:
+                prefetch_related_objects(instances, "books")
+            return [walk(instances) for instances in instance_lists]
+
+        async def async_func():
+            instance_lists = [{a async for a in Author.objects.all()}, unsaved()]
+            for instances in instance_lists:
+                await aprefetch_related_objects(instances, "books")
+            return [walk(instances) for instances in instance_lists]
+
+        in_set, without_database = self.assertParity(sync_func, async_func)
+        self.assertEqual(without_database, in_set)
+
     def test_inside_atomic_sees_uncommitted_rows(self):
         async def body():
             async with transaction.atomic():

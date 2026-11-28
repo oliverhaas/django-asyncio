@@ -17,6 +17,7 @@ import django
 from django.conf import settings
 from django.core import exceptions
 from django.db import (
+    DEFAULT_DB_ALIAS,
     DJANGO_VERSION_PICKLE_KEY,
     IntegrityError,
     NotSupportedError,
@@ -3407,7 +3408,14 @@ async def aprefetch_related_objects(model_instances, *related_lookups):
     if not model_instances:
         return
 
-    if not _use_native_async(model_instances[0]._state.db):
+    first_obj = next(iter(model_instances))
+    state = getattr(first_obj, "_state", None)
+    if state is None:
+        # Rows from values() or values_list(). The plan skips them.
+        db = DEFAULT_DB_ALIAS
+    else:
+        db = state.db or router.db_for_read(type(first_obj), instance=first_obj)
+    if not _use_native_async(db):
         await sync_to_async(prefetch_related_objects)(model_instances, *related_lookups)
         return
 
