@@ -149,6 +149,13 @@ class AsyncPostgresConnectionTests(TransactionTestCase):
         await aclose_old_connections()
         self.assertIsNone(connection.async_connection)
 
+    async def test_async_client_keeps_async_connection(self):
+        async with _aclosing(connection):
+            await connection.aensure_connection()
+            async_connection = connection.async_connection
+            await self.async_client.get("/")
+            self.assertIs(connection.async_connection, async_connection)
+
     async def test_aset_autocommit_round_trip(self):
         async with _aclosing(connection):
             await connection.aensure_connection()
