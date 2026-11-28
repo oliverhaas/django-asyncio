@@ -264,6 +264,33 @@ class NativeAsyncReadTests(NativeAsyncTestMixin, TransactionTestCase):
         first = OrderedChild.objects.get(pk=first_pk)
         self.assertEqual(first.get_next_in_order().pk, second_pk)
 
+    def test_abulk_create_order_with_respect_to_native(self):
+        parent = SimpleModel.objects.create(field=1)
+        existing = OrderedChild.objects.create(parent=parent)
+
+        async def body():
+            with contextlib.suppress(ValueError):
+                async with transaction.atomic():
+                    await OrderedChild.objects.abulk_create(
+                        [OrderedChild(parent=parent)]
+                    )
+                    raise ValueError
+            created = await OrderedChild.objects.abulk_create(
+                [OrderedChild(parent=parent), OrderedChild(parent=parent)]
+            )
+            return [obj.pk for obj in created]
+
+        created_pks, s2a = self._run_native(body)
+        self.assertEqual(s2a, 0)
+        self.assertEqual(
+            list(
+                OrderedChild.objects.filter(parent=parent)
+                .order_by("_order")
+                .values_list("pk", "_order")
+            ),
+            [(existing.pk, 0), (created_pks[0], 1), (created_pks[1], 2)],
+        )
+
     def test_asave_pk_db_default_skips_python_default_native(self):
         DBDefaultPK.objects.create(code="kr")
         DBDefaultPK.objects.create(code="tr")

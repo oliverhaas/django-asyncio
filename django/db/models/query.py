@@ -1179,6 +1179,33 @@ class QuerySet(AltersData):
                     obj._order = group_next_order
                     group_next_orders[group_key] += 1
 
+    async def _ahandle_order_with_respect_to(self, objs):
+        if objs and (order_wrt := self.model._meta.order_with_respect_to):
+            get_filter_kwargs_for_object = order_wrt.get_filter_kwargs_for_object
+            attnames = list(get_filter_kwargs_for_object(objs[0]))
+            group_keys = set()
+            obj_groups = []
+            for obj in objs:
+                group_key = tuple(get_filter_kwargs_for_object(obj).values())
+                group_keys.add(group_key)
+                obj_groups.append((obj, group_key))
+            filters = [
+                Q.create(list(zip(attnames, group_key))) for group_key in group_keys
+            ]
+            next_orders = (
+                self.model._base_manager.using(self.db)
+                .filter(reduce(operator.or_, filters))
+                .values_list(*attnames)
+                .annotate(_order__max=Max("_order") + 1)
+            )
+            group_next_orders = dict.fromkeys(group_keys, 0)
+            async for *group_key, next_order in next_orders:
+                group_next_orders[tuple(group_key)] = next_order
+            for obj, group_key in obj_groups:
+                if getattr(obj, "_order", None) is None:
+                    obj._order = group_next_orders[group_key]
+                    group_next_orders[group_key] += 1
+
     bulk_create.alters_data = True
 
     async def abulk_create(
@@ -1190,13 +1217,8 @@ class QuerySet(AltersData):
         update_fields=None,
         unique_fields=None,
     ):
-        # order_with_respect_to needs an extra async query to compute _order;
-        # defer that (and non-async backends / async_to_sync) to the sync path.
         self._for_write = True
-        if (
-            not _use_native_async(self.db)
-            or self.model._meta.order_with_respect_to is not None
-        ):
+        if not _use_native_async(self.db):
             return await sync_to_async(self.bulk_create)(
                 objs=objs,
                 batch_size=batch_size,
@@ -1234,6 +1256,7 @@ class QuerySet(AltersData):
         else:
             context = nullcontext()
         async with context:
+            await self._ahandle_order_with_respect_to(objs)
             if objs_with_pk:
                 returned_columns = await self._abatched_insert(
                     objs_with_pk,
