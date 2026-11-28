@@ -65,6 +65,10 @@ Then start Granian with the RSGI interface::
 
     granian --interface rsgi myproject.rsgi:application
 
+Under RSGI, as under ASGI, ``RemoteUserMiddleware`` reads the ``Remote-User``
+header that the client sends. Use it only behind a reverse proxy that sets or
+strips that header.
+
 Settings
 ========
 
@@ -93,11 +97,15 @@ Known issues
   temporary file block the event loop. ``FileResponse`` is sent in chunks, not
   with Granian's file response.
 * These async methods still use ``sync_to_async`` on PostgreSQL:
-  ``aexplain()``, the iteration of ``raw()`` querysets, ``abulk_create()`` for
-  models with ``order_with_respect_to``, and the write methods of a
-  ``GenericRelation`` manager (``aadd()``, ``aremove()``, ``aclear()``,
+  ``aexplain()``, the iteration of ``raw()`` querysets, and the write methods
+  of a ``GenericRelation`` manager (``aadd()``, ``aremove()``, ``aclear()``,
   ``aset()``, ``acreate()``, ``aget_or_create()`` and
-  ``aupdate_or_create()``).
+  ``aupdate_or_create()``). They run on a separate sync connection, so they
+  do not see or join an enclosing async ``transaction.atomic()`` block.
+* A task from ``asyncio.create_task()`` or ``asyncio.gather()`` that opens the
+  first connection of an alias in a request gets its own connection, and the
+  end of the request does not close it. Run a query on the alias before you
+  start the tasks, so that they use the connection of the request.
 * In async code, the manager of a ``GenericRelation`` raises
   ``SynchronousOnlyOperation`` when the content type of the model is not
   cached, as in Django. Call

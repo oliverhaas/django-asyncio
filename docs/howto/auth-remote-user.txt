@@ -116,10 +116,10 @@ instead of :class:`django.contrib.auth.middleware.RemoteUserMiddleware`::
     doesn't start with ``HTTP_`` in ``request.META`` can only be set by your
     WSGI server, not directly from an HTTP request header.
 
-    This warning applies under ASGI in all configurations, because there is
-    no equivalent for a WSGI server's ability to place a trusted value in the
-    environ. ASGI deployments *must* use a reverse proxy as described above
-    when using this middleware.
+    This warning applies under ASGI and RSGI in all configurations, because
+    there is no equivalent for a WSGI server's ability to place a trusted value
+    in the environ. ASGI and RSGI deployments *must* use a reverse proxy as
+    described above when using this middleware.
 
 If you need more control, you can create your own authentication backend
 that inherits from :class:`~django.contrib.auth.backends.RemoteUserBackend` and
