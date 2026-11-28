@@ -31,12 +31,15 @@ from django.db.transaction import TransactionManagementError
 from django.test import TransactionTestCase, override_settings
 
 from .models import (
+    CascadeBase,
+    CascadeChild,
     DBDefaultOneToOnePK,
     DBDefaultPK,
     ManyToManyModel,
     OrderedChild,
     RelatedModel,
     SimpleModel,
+    Tag,
 )
 
 
@@ -707,4 +710,34 @@ class NativeAsyncWriteRoutingTests(NativeAsyncTestMixin, TransactionTestCase):
         rows, s2a = self._run_native(body)
         self.assertEqual(rows, 1)
         self.assertEqual(SimpleModel.objects.using(DEFAULT_DB_ALIAS).get().field, 2)
+        self.assertEqual(s2a, 0)
+
+
+@unittest.skipUnless(
+    connection.vendor == "postgresql",
+    "Native async execution path is currently postgresql-only.",
+)
+class NativeAsyncCollectorTests(NativeAsyncTestMixin, TransactionTestCase):
+    available_apps = ["django.contrib.contenttypes", "async"]
+
+    def test_cascade_collects_parents_and_generic_relations(self):
+        simple = SimpleModel.objects.create(field=1)
+        child = CascadeChild.objects.create(simple=simple)
+        Tag.objects.create(content_object=child)
+
+        async def body():
+            return await simple.adelete()
+
+        (count, per_model), s2a = self._run_native(body)
+        self.assertEqual(
+            per_model,
+            {
+                "async.SimpleModel": 1,
+                "async.CascadeChild": 1,
+                "async.CascadeBase": 1,
+                "async.Tag": 1,
+            },
+        )
+        self.assertIs(CascadeBase.objects.exists(), False)
+        self.assertIs(Tag.objects.exists(), False)
         self.assertEqual(s2a, 0)

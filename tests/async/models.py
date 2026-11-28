@@ -1,3 +1,5 @@
+from django.contrib.contenttypes.fields import GenericForeignKey, GenericRelation
+from django.contrib.contenttypes.models import ContentType
 from django.db import models
 from django.utils import timezone
 
@@ -34,3 +36,18 @@ class DBDefaultOneToOnePK(models.Model):
         default="tr",
         db_default="kr",
     )
+
+
+class CascadeBase(models.Model):
+    pass
+
+
+class CascadeChild(CascadeBase):
+    simple = models.ForeignKey(SimpleModel, models.CASCADE)
+    tags = GenericRelation("Tag")
+
+
+class Tag(models.Model):
+    content_type = models.ForeignKey(ContentType, models.CASCADE)
+    object_id = models.PositiveIntegerField()
+    content_object = GenericForeignKey()

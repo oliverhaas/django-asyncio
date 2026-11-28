@@ -139,9 +139,8 @@ class Collector:
         self.dependencies = defaultdict(set)  # {model: {models}}
 
         # Async collection state. When acollect() is running, the sync
-        # on_delete handlers still call collect(); those calls are queued and
-        # the related-object traversal happens asynchronously in
-        # _drain_pending_collects().
+        # on_delete handlers still call collect(); those calls add the objects
+        # and queue the rest of the collection for _drain_pending_collects().
         self._async_collecting = False
         self._pending_collects = []
 
@@ -311,15 +310,15 @@ class Collector:
         """
         if self._async_collecting:
             # Called by a sync on_delete handler (e.g. CASCADE) during async
-            # collection. Add immediately for dedup, then queue the related
-            # traversal for _drain_pending_collects().
+            # collection. Add immediately for dedup, then queue the rest of
+            # the collection for _drain_pending_collects().
             if not objs:
                 return None
             new_objs = self.add(
                 objs, source, nullable, reverse_dependency=reverse_dependency
             )
-            if new_objs and collect_related:
-                self._pending_collects.append((new_objs, keep_parents))
+            if new_objs:
+                self._pending_collects.append((new_objs, collect_related, keep_parents))
             return new_objs
         if self.can_fast_delete(objs):
             self.fast_deletes.append(objs)
@@ -592,7 +591,7 @@ class Collector:
 
         Mirrors collect() but fetches related objects on the async cursor.
         Sync on_delete handlers call collect(), which (while
-        _async_collecting is set) queues the related traversal;
+        _async_collecting is set) queues the rest of the collection;
         _drain_pending_collects() runs it.
         """
         self._async_collecting = True
@@ -608,6 +607,12 @@ class Collector:
         )
         if not new_objs:
             return
+        await self._acollect_added(new_objs, collect_related, keep_parents)
+        if fail_on_restricted:
+            self._raise_for_restricted(new_objs[0].__class__)
+
+    async def _acollect_added(self, new_objs, collect_related, keep_parents):
+        """The part of collect() that runs after the objects are added."""
         model = new_objs[0].__class__
         if not keep_parents:
             concrete_model = model._meta.concrete_model
@@ -630,19 +635,14 @@ class Collector:
                     await self.acollect(
                         sub_objs, source=model, nullable=True, fail_on_restricted=False
                     )
-        if fail_on_restricted:
-            self._raise_for_restricted(model)
 
     async def _drain_pending_collects(self):
-        """
-        Run the related traversal for collects queued by on_delete handlers.
-        """
+        """Finish the collects that on_delete handlers queued."""
         while self._pending_collects:
             pending = self._pending_collects
             self._pending_collects = []
-            for new_objs, keep_parents in pending:
-                model = new_objs[0].__class__
-                await self._acollect_related(new_objs, model, keep_parents)
+            for new_objs, collect_related, keep_parents in pending:
+                await self._acollect_added(new_objs, collect_related, keep_parents)
 
     async def _acollect_related(self, new_objs, model, keep_parents):
         model_fast_deletes = defaultdict(list)
