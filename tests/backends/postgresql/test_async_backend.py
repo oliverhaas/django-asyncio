@@ -1,6 +1,7 @@
 import unittest
 
 from django.db import DatabaseError, connection
+from django.db.backends.signals import connection_created
 from django.test import SimpleTestCase
 
 try:
@@ -67,3 +68,18 @@ class AsyncConnectionTests(SimpleTestCase):
                 await new_connection.aensure_connection()
         finally:
             await new_connection.aclose()
+
+    async def test_connection_created_async_receiver(self):
+        created = []
+
+        async def receiver(sender, connection, **kwargs):
+            created.append(connection)
+
+        connection_created.connect(receiver, run_sync=False)
+        self.addCleanup(connection_created.disconnect, receiver)
+        new_connection = async_connection_copy()
+        try:
+            await new_connection.aensure_connection()
+        finally:
+            await new_connection.aclose()
+        self.assertEqual(created, [new_connection])

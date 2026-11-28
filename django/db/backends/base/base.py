@@ -890,7 +890,7 @@ class BaseDatabaseWrapper:
                 logger.debug("Error closing async connection", exc_info=True)
             raise
         self.async_connection = connection
-        connection_created.send(sender=self.__class__, connection=self)
+        await connection_created.asend(sender=self.__class__, connection=self)
         self.run_on_commit = []
 
     async def _aclose_connection(self, connection):
