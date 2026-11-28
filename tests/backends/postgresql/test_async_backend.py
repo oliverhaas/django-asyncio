@@ -4,7 +4,7 @@ from django.db import connection
 from django.test import SimpleTestCase
 
 try:
-    from django.db.backends.postgresql.psycopg_any import is_psycopg3
+    from django.db.backends.postgresql.psycopg_any import errors, is_psycopg3
 except ImportError:
     is_psycopg3 = False
 
@@ -32,5 +32,16 @@ class AsyncConnectionTests(SimpleTestCase):
             self.assertIs(
                 new_connection.features.is_postgresql_17, server_version >= 170000
             )
+        finally:
+            await new_connection.aclose()
+
+    async def test_assume_role_on_async_connect(self):
+        role = "django_nonexistent_role"
+        new_connection = async_connection_copy(assume_role=role)
+        try:
+            with self.assertRaisesMessage(
+                errors.InvalidParameterValue, f'role "{role}" does not exist'
+            ):
+                await new_connection.aconnect()
         finally:
             await new_connection.aclose()

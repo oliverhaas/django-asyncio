@@ -691,9 +691,11 @@ class DatabaseWrapper(BaseDatabaseWrapper):
 
     async def _aconfigure_role(self, connection):
         if new_role := self.settings_dict["OPTIONS"].get("assume_role"):
+            # Compose client-side: ops.compose_sql() opens a sync cursor.
             async with connection.cursor() as cursor:
-                sql_text = self.ops.compose_sql("SET ROLE %s", [new_role])
-                await cursor.execute(sql_text)
+                await cursor.execute(
+                    sql.SQL("SET ROLE {}").format(sql.Literal(new_role))
+                )
             return True
         return False
 
