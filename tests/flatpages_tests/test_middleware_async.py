@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.contrib.auth.models import AnonymousUser
 from django.contrib.flatpages.middleware import FlatpageFallbackMiddleware
 from django.contrib.flatpages.models import FlatPage
 from django.contrib.sites.models import Site
@@ -9,6 +10,7 @@ from django.test import (
     modify_settings,
     override_settings,
 )
+from django.utils.functional import SimpleLazyObject
 
 from .settings import FLATPAGES_TEMPLATES
 
@@ -89,3 +91,28 @@ class AsyncFlatpageFallbackMiddlewareTests(TestCase):
 
         self.assertEqual(response.status_code, 301)
         self.assertEqual(response["Location"], "/flatpage/")
+
+    async def test_async_registration_required_redirects_anonymous_user(self):
+        flatpage = await FlatPage.objects.acreate(
+            url="/members/",
+            title="Members",
+            content="Members only",
+            registration_required=True,
+        )
+        await flatpage.sites.aadd(self.site)
+
+        def sync_user():
+            raise AssertionError("request.user was loaded synchronously.")
+
+        async def auser():
+            return AnonymousUser()
+
+        request = self.request_factory.get("/members/")
+        request.user = SimpleLazyObject(sync_user)
+        request.auser = auser
+        middleware = FlatpageFallbackMiddleware(self._make_404_get_response())
+
+        response = await middleware(request)
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/members/", response.url)

@@ -78,4 +78,6 @@ class FlatpageFallbackMiddleware:
                 return HttpResponsePermanentRedirect("%s/" % request.path)
             else:
                 raise Http404
+        if f.registration_required and hasattr(request, "auser"):
+            request.user = await request.auser()
         return render_flatpage(request, f)
