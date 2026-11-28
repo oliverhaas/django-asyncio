@@ -16,6 +16,9 @@ from django.db.models.constants import OnConflict
 from django.db.models.functions import Cast
 from django.utils.regex_helper import _lazy_re_compile
 
+if is_psycopg3:
+    from psycopg import AsyncClientCursor, AsyncCursor
+
 
 @lru_cache
 def get_json_dumps(encoder):
@@ -300,6 +303,10 @@ class DatabaseOperations(BaseDatabaseOperations):
         def last_executed_query(self, cursor, sql, params):
             if self.connection.features.uses_server_side_binding:
                 try:
+                    if isinstance(cursor, AsyncCursor):
+                        # compose_sql() opens a sync cursor. mogrify() does no
+                        # I/O, so run it on the cursor's async connection.
+                        return AsyncClientCursor(cursor.connection).mogrify(sql, params)
                     return self.compose_sql(sql, params)
                 except errors.DataError:
                     return super().last_executed_query(cursor, sql, params)

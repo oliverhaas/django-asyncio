@@ -45,3 +45,15 @@ class AsyncConnectionTests(SimpleTestCase):
                 await new_connection.aconnect()
         finally:
             await new_connection.aclose()
+
+    async def test_server_side_binding_with_debug_cursor(self):
+        new_connection = async_connection_copy(server_side_binding=True)
+        new_connection.force_debug_cursor = True
+        try:
+            async with await new_connection.acursor() as cursor:
+                await cursor.execute("SELECT %s", [42])
+                row = await cursor.fetchone()
+        finally:
+            await new_connection.aclose()
+        self.assertEqual(row, (42,))
+        self.assertEqual(new_connection.queries[-1]["sql"], "SELECT 42")
