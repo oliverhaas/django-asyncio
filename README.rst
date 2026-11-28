@@ -33,6 +33,10 @@ the fork on that line.
 Installation
 ============
 
+Install the package and psycopg 3::
+
+    pip install django-asyncio "psycopg[binary,pool]"
+
 The package installs the ``django`` module in place of Django. In a project
 where another dependency requires Django, keep Django out of the resolution
 with uv::
