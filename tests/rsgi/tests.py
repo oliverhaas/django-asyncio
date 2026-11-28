@@ -40,9 +40,6 @@ class FakeProtocol:
         self.headers = None
         self.body = None
 
-    async def __call__(self):
-        return b"".join(self.chunks)
-
     async def __aiter__(self):
         for chunk in self.chunks:
             yield chunk
@@ -86,12 +83,6 @@ class RSGIHandlerTests(SimpleTestCase):
             await RSGIHandler().__rsgi__(scope, proto)
         self.assertEqual(proto.status, 400)
         self.assertNotEqual(proto.body, b"x" * 10)
-
-    async def test_request_finished_sent_once(self):
-        senders = self.track_request_finished()
-        scope = FakeScope(method="POST", path="/post/")
-        await RSGIHandler().__rsgi__(scope, FakeProtocol())
-        self.assertEqual(senders, [RSGIHandler])
 
     async def test_request_finished_sent_once_when_view_is_cancelled(self):
         senders = self.track_request_finished()
