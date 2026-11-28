@@ -2,7 +2,6 @@ import copy
 import inspect
 import warnings
 from collections import defaultdict
-from contextlib import nullcontext
 from functools import partialmethod
 from itertools import chain
 
@@ -1035,13 +1034,11 @@ class Model(AltersData, metaclass=ModelBase):
                 using=using,
                 update_fields=update_fields,
             )
-        # A transaction is only needed for multi-table inheritance, which
-        # spans the parent tables and must be atomic. A single-table save is
-        # one statement, so no enclosing transaction is required.
+        # A transaction isn't needed if one query is issued.
         if meta.parents:
             cm = transaction.atomic(using=using, savepoint=False)
         else:
-            cm = nullcontext()
+            cm = transaction._amark_for_rollback_on_error(using=using)
         async with cm:
             parent_inserted = False
             if not raw:

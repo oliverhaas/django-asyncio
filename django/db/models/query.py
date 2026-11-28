@@ -1914,7 +1914,8 @@ class QuerySet(AltersData):
         if not _use_native_async(self.db):
             return await sync_to_async(self.update)(**kwargs)
         query = self._chain_update_query(kwargs)
-        rows = await query.get_compiler(self.db).aexecute_sql(ROW_COUNT)
+        async with transaction._amark_for_rollback_on_error(using=self.db):
+            rows = await query.get_compiler(self.db).aexecute_sql(ROW_COUNT)
         self._result_cache = None
         return rows
 

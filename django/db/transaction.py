@@ -1,5 +1,5 @@
 import warnings
-from contextlib import ContextDecorator, contextmanager
+from contextlib import ContextDecorator, asynccontextmanager, contextmanager
 from functools import wraps
 from inspect import iscoroutinefunction
 
@@ -151,6 +151,13 @@ def mark_for_rollback_on_error(using=None):
             connection.needs_rollback = True
             connection.rollback_exc = exc
         raise
+
+
+@asynccontextmanager
+async def _amark_for_rollback_on_error(using=None):
+    """mark_for_rollback_on_error() for the native async write paths."""
+    with mark_for_rollback_on_error(using):
+        yield
 
 
 def on_commit(func, using=None, robust=False):

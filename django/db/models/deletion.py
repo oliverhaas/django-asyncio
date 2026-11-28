@@ -722,7 +722,8 @@ class Collector:
             instance = list(instances)[0]
             if self.can_fast_delete(instance):
                 qs = model._base_manager.using(self.using).filter(pk=instance.pk)
-                count = await qs._araw_delete(using=self.using)
+                async with transaction._amark_for_rollback_on_error(self.using):
+                    count = await qs._araw_delete(using=self.using)
                 setattr(instance, model._meta.pk.attname, None)
                 return count, {model._meta.label: count}
 

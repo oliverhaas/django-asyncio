@@ -27,6 +27,7 @@ from django.db import (
 )
 from django.db.models.functions import Abs
 from django.db.models.sql.compiler import SQLCompiler
+from django.db.transaction import TransactionManagementError
 from django.test import TransactionTestCase, override_settings
 
 from .models import (
@@ -592,6 +593,27 @@ class NativeAsyncAtomicTests(NativeAsyncTestMixin, TransactionTestCase):
 
         counts, s2a = self._run_native(body)
         self.assertEqual(counts, [1, 1])
+        self.assertEqual(s2a, 0)
+
+    def test_failed_write_marks_outer_transaction_for_rollback(self):
+        DBDefaultPK.objects.create(code="en")
+        DBDefaultPK.objects.create(code="fr")
+        writes = [
+            lambda: DBDefaultPK(code="en").asave(force_insert=True),
+            lambda: DBDefaultPK.objects.filter(code="fr").aupdate(code="en"),
+        ]
+
+        async def body():
+            for write in writes:
+                async with transaction.atomic():
+                    with self.assertRaises(IntegrityError):
+                        await write()
+                    with self.assertRaises(TransactionManagementError):
+                        await DBDefaultPK.objects.acount()
+            return await DBDefaultPK.objects.acount()
+
+        count, s2a = self._run_native(body)
+        self.assertEqual(count, 2)
         self.assertEqual(s2a, 0)
 
 
