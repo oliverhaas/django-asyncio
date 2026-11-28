@@ -179,6 +179,18 @@ class NativeAsyncReadTests(NativeAsyncTestMixin, TransactionTestCase):
         self.assertEqual(remaining, [3, 99, 99])
         self.assertEqual(s2a, 0)
 
+    def test_acontains_native(self):
+        async def body():
+            obj = await SimpleModel.objects.acreate(field=3)
+            other = await SimpleModel.objects.acreate(field=4)
+            qs = SimpleModel.objects.filter(field=3)
+            return await qs.acontains(obj), await qs.acontains(other)
+
+        (found, missing), s2a = self._run_native(body)
+        self.assertIs(found, True)
+        self.assertIs(missing, False)
+        self.assertEqual(s2a, 0)
+
     def test_acreate_native(self):
         async def body():
             obj = await SimpleModel.objects.acreate(field=42)

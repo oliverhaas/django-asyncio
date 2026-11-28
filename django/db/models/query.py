@@ -1978,6 +1978,15 @@ class QuerySet(AltersData):
         Return True if the QuerySet contains the provided obj,
         False otherwise.
         """
+        if (found := self._contains_without_query(obj)) is not None:
+            return found
+        return self.filter(pk=obj.pk).exists()
+
+    def _contains_without_query(self, obj):
+        """
+        Validate the argument of contains() and return the answer when it is
+        known without a query, or None.
+        """
         self._not_support_combined_queries("contains")
         if self._fields is not None:
             raise TypeError(
@@ -1994,10 +2003,12 @@ class QuerySet(AltersData):
             )
         if self._result_cache is not None:
             return obj in self._result_cache
-        return self.filter(pk=obj.pk).exists()
+        return None
 
     async def acontains(self, obj):
-        return await sync_to_async(self.contains)(obj=obj)
+        if (found := self._contains_without_query(obj)) is not None:
+            return found
+        return await self.filter(pk=obj.pk).aexists()
 
     def _prefetch_related_objects(self):
         # This method can only be called once the result cache has been filled.
