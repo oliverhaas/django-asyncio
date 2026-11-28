@@ -73,7 +73,7 @@ class PostgresConfig(AppConfig):
                         "hstore": "django.contrib.postgres.fields.HStoreField",
                     }
                 )
-                if conn.connection is not None:
+                if conn.connection is not None or conn.async_connection is not None:
                     register_type_handlers(conn)
         connection_created.connect(register_type_handlers, run_async=False)
         connection_created.connect(aregister_type_handlers, run_sync=False)

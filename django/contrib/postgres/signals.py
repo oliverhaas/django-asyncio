@@ -52,33 +52,36 @@ def get_citext_oids(connection_alias):
 if is_psycopg3:
     from psycopg.types import TypeInfo, hstore
 
+    def _register(context, hstore_oids, citext_oids):
+        oids, array_oids = hstore_oids
+        for oid, array_oid in zip(oids, array_oids):
+            ti = TypeInfo("hstore", oid, array_oid)
+            hstore.register_hstore(ti, context)
+
+        _, citext_array_oids = citext_oids
+        for array_oid in citext_array_oids:
+            ti = TypeInfo("citext", 0, array_oid)
+            ti.register(context)
+
     def register_type_handlers(connection, **kwargs):
         if connection.vendor != "postgresql" or connection.alias == NO_DB_ALIAS:
             return
 
-        oids, array_oids = get_hstore_oids(connection.alias)
-        for oid, array_oid in zip(oids, array_oids):
-            ti = TypeInfo("hstore", oid, array_oid)
-            hstore.register_hstore(ti, connection.connection)
-
-        _, citext_oids = get_citext_oids(connection.alias)
-        for array_oid in citext_oids:
-            ti = TypeInfo("citext", 0, array_oid)
-            ti.register(connection.connection)
+        hstore_oids = get_hstore_oids(connection.alias)
+        citext_oids = get_citext_oids(connection.alias)
+        for context in (connection.connection, connection.async_connection):
+            if context is not None:
+                _register(context, hstore_oids, citext_oids)
 
     async def aregister_type_handlers(connection, **kwargs):
         if connection.vendor != "postgresql" or connection.alias == NO_DB_ALIAS:
             return
 
-        oids, array_oids = await aget_type_oids(connection, "hstore")
-        for oid, array_oid in zip(oids, array_oids):
-            ti = TypeInfo("hstore", oid, array_oid)
-            hstore.register_hstore(ti, connection.async_connection)
-
-        _, citext_oids = await aget_type_oids(connection, "citext")
-        for array_oid in citext_oids:
-            ti = TypeInfo("citext", 0, array_oid)
-            ti.register(connection.async_connection)
+        _register(
+            connection.async_connection,
+            await aget_type_oids(connection, "hstore"),
+            await aget_type_oids(connection, "citext"),
+        )
 
 else:
     import psycopg2
