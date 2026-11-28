@@ -89,6 +89,13 @@ Settings
     On PostgreSQL with psycopg 3, the pool options create a sync pool and an
     async pool for the alias. ``CONN_MAX_AGE`` must be ``0``.
 
+``DATABASES[alias]["CONN_MAX_AGE"]``
+    Under ASGI and RSGI, the end of a request closes the async connections
+    that the request and its tasks opened, whatever the value. A task from
+    ``asyncio.create_task()`` or ``asyncio.gather()`` that opens the first
+    connection of an alias gets a connection of its own. Use the pool option
+    to reuse connections across requests.
+
 Known issues
 ============
 
@@ -101,10 +108,6 @@ Known issues
   request body grows past ``FILE_UPLOAD_MAX_MEMORY_SIZE``, the writes to the
   temporary file block the event loop. ``FileResponse`` is sent in chunks, not
   with Granian's file response.
-* A task from ``asyncio.create_task()`` or ``asyncio.gather()`` that opens the
-  first connection of an alias in a request gets its own connection, and the
-  end of the request does not close it. Run a query on the alias before you
-  start the tasks, so that they use the connection of the request.
 * In async code, the manager of a ``GenericRelation`` raises
   ``SynchronousOnlyOperation`` when the content type of the model is not
   cached, as in Django. Call

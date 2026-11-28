@@ -1,5 +1,6 @@
 import inspect
 import pkgutil
+from contextvars import ContextVar
 from functools import cached_property
 from importlib import import_module
 
@@ -13,6 +14,10 @@ from django.utils.module_loading import import_string
 
 DEFAULT_DB_ALIAS = "default"
 DJANGO_VERSION_PICKLE_KEY = "_django_version"
+
+# The connection wrappers that opened an async connection in the current
+# request. The ASGI and RSGI handlers set it, and request_finished closes them.
+request_async_connections = ContextVar("request_async_connections", default=None)
 
 
 class Error(Exception):

@@ -15,12 +15,17 @@ now.
 
 import asyncio
 import contextlib
+import itertools
 import json
 import unittest
+from unittest import mock
 
 from asgiref import sync as asgiref_sync
+from rsgi.tests import FakeProtocol, FakeScope
 
 from django.contrib.contenttypes.models import ContentType
+from django.core.handlers.asgi import ASGIHandler, ASGIRequest
+from django.core.handlers.rsgi import RSGIHandler, RSGIRequest
 from django.db import (
     DEFAULT_DB_ALIAS,
     IntegrityError,
@@ -31,7 +36,9 @@ from django.db import (
 from django.db.models.functions import Abs
 from django.db.models.sql.compiler import SQLCompiler
 from django.db.transaction import TransactionManagementError
-from django.test import TransactionTestCase, override_settings
+from django.http import HttpResponse
+from django.test import AsyncRequestFactory, TransactionTestCase, override_settings
+from django.urls import path
 
 from .models import (
     CascadeBase,
@@ -1015,3 +1022,72 @@ class NativeAsyncCollectorTests(NativeAsyncTestMixin, TransactionTestCase):
             [],
         )
         self.assertEqual(s2a, 0)
+
+
+@unittest.skipUnless(
+    connection.vendor == "postgresql",
+    "Native async execution path is currently postgresql-only.",
+)
+class NativeAsyncRequestConnectionTests(NativeAsyncTestMixin, TransactionTestCase):
+    available_apps = ["async"]
+
+    def test_request_closes_the_connections_of_its_tasks(self):
+        wrappers = []
+
+        async def count():
+            await SimpleModel.objects.acount()
+            wrappers.append(connections[DEFAULT_DB_ALIAS])
+
+        async def view(request):
+            await asyncio.gather(count(), count())
+            await count()
+            return HttpResponse()
+
+        class ViewASGIRequest(ASGIRequest):
+            urlconf = (path("", view),)
+
+        class ViewASGIHandler(ASGIHandler):
+            request_class = ViewASGIRequest
+
+        class ViewRSGIRequest(RSGIRequest):
+            urlconf = (path("", view),)
+
+        class ViewRSGIHandler(RSGIHandler):
+            request_class = ViewRSGIRequest
+
+        async def asgi_status():
+            messages = [{"type": "http.request"}]
+            sent = []
+
+            async def receive():
+                if messages:
+                    return messages.pop()
+                await asyncio.Event().wait()
+
+            async def send(message):
+                sent.append(message)
+
+            scope = AsyncRequestFactory()._base_scope(path="/")
+            await ViewASGIHandler()(scope, receive, send)
+            return sent[0]["status"]
+
+        async def rsgi_status():
+            proto = FakeProtocol()
+            await ViewRSGIHandler().__rsgi__(FakeScope(), proto)
+            return proto.status
+
+        for request, max_age in itertools.product((asgi_status, rsgi_status), (0, 60)):
+            wrappers.clear()
+            with (
+                self.subTest(handler=request.__name__, conn_max_age=max_age),
+                mock.patch.dict(
+                    connections.settings[DEFAULT_DB_ALIAS], CONN_MAX_AGE=max_age
+                ),
+            ):
+                status, s2a = self._run_native(request)
+                self.assertEqual(status, 200)
+                self.assertEqual(len({id(wrapper) for wrapper in wrappers}), 3)
+                self.assertEqual(
+                    [wrapper.async_connection for wrapper in wrappers], [None] * 3
+                )
+                self.assertEqual(s2a, 0)

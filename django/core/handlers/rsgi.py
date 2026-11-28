@@ -33,6 +33,7 @@ from django.conf import settings
 from django.core import signals
 from django.core.exceptions import RequestDataTooBig
 from django.core.handlers import base
+from django.db.utils import request_async_connections
 from django.http import (
     FileResponse,
     HttpRequest,
@@ -187,14 +188,18 @@ class RSGIHandler(base.BaseHandler):
             raise ValueError(
                 f"Django's RSGI handler only handles HTTP, not {scope.proto!r}."
             )
-        if settings.ASGI_THREAD_SENSITIVE:
-            async with ThreadSensitiveContext():
+        token = request_async_connections.set([])
+        try:
+            if settings.ASGI_THREAD_SENSITIVE:
+                async with ThreadSensitiveContext():
+                    await self._handle(scope, proto)
+            else:
+                # Skipping the ThreadSensitiveContext is safe for stacks that
+                # never call sync_to_async(thread_sensitive=True). Avoids one
+                # context manager (with two awaits) per request.
                 await self._handle(scope, proto)
-        else:
-            # Skipping the ThreadSensitiveContext is safe for stacks that
-            # never call sync_to_async(thread_sensitive=True). Avoids one
-            # context manager (with two awaits) per request.
-            await self._handle(scope, proto)
+        finally:
+            request_async_connections.reset(token)
 
     async def _handle(self, scope, proto):
         body_file = await self._read_body(proto)

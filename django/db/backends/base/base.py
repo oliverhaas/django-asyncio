@@ -20,7 +20,11 @@ from django.db.backends.base.validation import BaseDatabaseValidation
 from django.db.backends.signals import connection_created
 from django.db.backends.utils import debug_transaction
 from django.db.transaction import TransactionManagementError
-from django.db.utils import DatabaseErrorWrapper, ProgrammingError
+from django.db.utils import (
+    DatabaseErrorWrapper,
+    ProgrammingError,
+    request_async_connections,
+)
 from django.utils.asyncio import async_unsafe
 
 NO_DB_ALIAS = "__no_db__"
@@ -890,6 +894,8 @@ class BaseDatabaseWrapper:
                 logger.debug("Error closing async connection", exc_info=True)
             raise
         self.async_connection = connection
+        if (opened := request_async_connections.get()) is not None:
+            opened.append(self)
         await connection_created.asend(sender=self.__class__, connection=self)
         self.run_on_commit = []
 

@@ -13,6 +13,7 @@ from django.conf import settings
 from django.core import signals
 from django.core.exceptions import RequestAborted, RequestDataTooBig
 from django.core.handlers import base
+from django.db.utils import request_async_connections
 from django.http import (
     FileResponse,
     HttpRequest,
@@ -169,14 +170,18 @@ class ASGIHandler(base.BaseHandler):
                 "Django can only handle ASGI/HTTP connections, not %s." % scope["type"]
             )
 
-        if settings.ASGI_THREAD_SENSITIVE:
-            async with ThreadSensitiveContext():
+        token = request_async_connections.set([])
+        try:
+            if settings.ASGI_THREAD_SENSITIVE:
+                async with ThreadSensitiveContext():
+                    await self.handle(scope, receive, send)
+            else:
+                # Skipping the ThreadSensitiveContext is safe for stacks that
+                # never call sync_to_async(thread_sensitive=True). Avoids one
+                # context manager (with two awaits) per request.
                 await self.handle(scope, receive, send)
-        else:
-            # Skipping the ThreadSensitiveContext is safe for stacks that
-            # never call sync_to_async(thread_sensitive=True). Avoids one
-            # context manager (with two awaits) per request.
-            await self.handle(scope, receive, send)
+        finally:
+            request_async_connections.reset(token)
 
     async def handle(self, scope, receive, send):
         """
