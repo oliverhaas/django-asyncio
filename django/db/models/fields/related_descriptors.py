@@ -1214,6 +1214,8 @@ def create_reverse_many_to_one_manager(superclass, rel):
             if not _use_native_async(db):
                 return await sync_to_async(self.set)(objs=objs, bulk=bulk, clear=clear)
             self._check_fk_val()
+            if isinstance(objs, QuerySet):
+                objs = [obj async for obj in objs]
             objs = tuple(objs)
             if self.field.null:
                 async with transaction._async_atomic(using=db):
@@ -1717,6 +1719,8 @@ def create_forward_many_to_many_manager(superclass, rel, reverse):
         async def aset_base(
             self, objs, *, clear=False, through_defaults=None, raw=False
         ):
+            if isinstance(objs, QuerySet):
+                objs = [obj async for obj in objs]
             objs = tuple(objs)
             db = router.db_for_write(self.through, instance=self.instance)
             async with transaction._async_atomic(using=db):

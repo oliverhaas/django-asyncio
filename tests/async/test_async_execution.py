@@ -523,6 +523,29 @@ class NativeAsyncRelatedManagerTests(NativeAsyncTestMixin, TransactionTestCase):
         self.assertEqual(after_clear, 0)
         self.assertEqual(s2a, 0)
 
+    def test_reverse_fk_aset_accepts_a_queryset(self):
+        async def body():
+            s = await SimpleModel.objects.acreate(field=1)
+            await RelatedModel.objects.acreate()
+            await s.relatedmodel_set.aset(RelatedModel.objects.all())
+            return await s.relatedmodel_set.acount()
+
+        count, s2a = self._run_native(body)
+        self.assertEqual(count, 1)
+        self.assertEqual(s2a, 0)
+
+    def test_m2m_aset_accepts_a_queryset(self):
+        async def body():
+            m = await ManyToManyModel.objects.acreate()
+            await SimpleModel.objects.acreate(field=1)
+            await SimpleModel.objects.acreate(field=2)
+            await m.simples.aset(SimpleModel.objects.filter(field=2))
+            return [f async for f in m.simples.values_list("field", flat=True)]
+
+        fields, s2a = self._run_native(body)
+        self.assertEqual(fields, [2])
+        self.assertEqual(s2a, 0)
+
     def test_m2m_acreate_native(self):
         async def body():
             m = await ManyToManyModel.objects.acreate()
