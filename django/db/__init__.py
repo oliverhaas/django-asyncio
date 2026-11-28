@@ -64,13 +64,8 @@ signals.request_started.connect(reset_queries, run_async=False)
 signals.request_started.connect(areset_queries, run_sync=False)
 
 
-# Reset transaction state and close connections past their lifetime.
-# close_old_connections evicts the sync connection slot; aclose_old_connections
-# evicts the async slot (`connection.async_connection`) natively on the event
-# loop. Registered sync-only / async-only respectively so the ASGI request path
-# pays no sync_to_async hop here. Connections are per thread: if a sync view ran
-# on the request's worker thread, aclose_old_connections() closes its
-# connections on that thread.
+# aclose_old_connections() goes to the worker thread only when sync code of
+# the request ran on it.
 def close_old_connections(**kwargs):
     for conn in connections.all(initialized_only=True):
         conn.close_if_unusable_or_obsolete()
