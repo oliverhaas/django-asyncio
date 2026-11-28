@@ -83,3 +83,20 @@ class AsyncConnectionTests(SimpleTestCase):
         finally:
             await new_connection.aclose()
         self.assertEqual(created, [new_connection])
+
+    async def test_copy_with_debug_cursor(self):
+        new_connection = async_connection_copy()
+        new_connection.force_debug_cursor = True
+        copy_sql = "COPY async_copy (x) FROM STDIN"
+        try:
+            async with await new_connection.acursor() as cursor:
+                await cursor.execute("CREATE TEMPORARY TABLE async_copy (x int)")
+                async with cursor.copy(copy_sql) as copy:
+                    await copy.write_row((1,))
+                    await copy.write_row((2,))
+                await cursor.execute("SELECT x FROM async_copy ORDER BY x")
+                rows = await cursor.fetchall()
+        finally:
+            await new_connection.aclose()
+        self.assertEqual(rows, [(1,), (2,)])
+        self.assertIn(copy_sql, [query["sql"] for query in new_connection.queries])

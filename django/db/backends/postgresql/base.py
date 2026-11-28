@@ -7,7 +7,7 @@ Requires psycopg2 >= 2.9.9 or psycopg >= 3.1.12
 import asyncio
 import threading
 import warnings
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from functools import cached_property, lru_cache
 
 from django.conf import settings
@@ -870,11 +870,13 @@ if is_psycopg3:
         """
 
     class AsyncCursorDebugWrapper(BaseAsyncCursorDebugWrapper):
+        @asynccontextmanager
         async def copy(self, statement):
+            # Log the statement on entry, like CursorDebugWrapper.copy().
             async with self.debug_sql(statement):
-                async with self.cursor.copy(statement) as copy:
-                    async for row in copy:
-                        yield row
+                copy_manager = self.cursor.copy(statement)
+            async with copy_manager as copy:
+                yield copy
 
 else:
     Cursor = psycopg2.extensions.cursor
