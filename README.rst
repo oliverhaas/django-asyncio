@@ -101,12 +101,6 @@ Known issues
   request body grows past ``FILE_UPLOAD_MAX_MEMORY_SIZE``, the writes to the
   temporary file block the event loop. ``FileResponse`` is sent in chunks, not
   with Granian's file response.
-* These async methods still use ``sync_to_async`` on PostgreSQL:
-  ``aexplain()``, the iteration of ``raw()`` querysets, and the write methods
-  of a ``GenericRelation`` manager (``aadd()``, ``aremove()``, ``aclear()``,
-  ``aset()``, ``acreate()``, ``aget_or_create()`` and
-  ``aupdate_or_create()``). They run on a separate sync connection, so they
-  do not see or join an enclosing async ``transaction.atomic()`` block.
 * A task from ``asyncio.create_task()`` or ``asyncio.gather()`` that opens the
   first connection of an alias in a request gets its own connection, and the
   end of the request does not close it. Run a query on the alias before you

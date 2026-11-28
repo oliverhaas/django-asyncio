@@ -9,9 +9,8 @@ line, up to upstream commit c896b3e536.
 
 - On PostgreSQL with psycopg 3, the async QuerySet, model and related manager
   methods, `aprefetch_related_objects()` and `async with transaction.atomic()`
-  run on psycopg's async connections, with no `sync_to_async` call. The README
-  lists the methods that still use `sync_to_async`. Other databases use
-  Django's `sync_to_async` fallback.
+  run on psycopg's async connections, with no `sync_to_async` call. Other
+  databases use Django's `sync_to_async` fallback.
 - An async prefetch sends the queries of one level in one batch for each
   database. A backend can override `SQLCompiler.aexecute_sql_batch()` to
   change how a batch runs.
