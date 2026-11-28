@@ -14,6 +14,7 @@ now.
 """
 
 import asyncio
+import contextlib
 import unittest
 
 from asgiref import sync as asgiref_sync
@@ -42,6 +43,18 @@ from .models import (
     SimpleModel,
     Tag,
 )
+
+
+@contextlib.contextmanager
+def record_queries():
+    queries = []
+
+    def wrapper(execute, sql, params, many, context):
+        queries.append(sql)
+        return execute(sql, params, many, context)
+
+    with connection.execute_wrapper(wrapper):
+        yield queries
 
 
 class NativeAsyncTestMixin:
@@ -760,4 +773,20 @@ class NativeAsyncCollectorTests(NativeAsyncTestMixin, TransactionTestCase):
                 "async.RestrictedRef": 1,
             },
         )
+        self.assertEqual(s2a, 0)
+
+    def test_queryset_adelete_fast_deletes_without_fetching(self):
+        simple = SimpleModel.objects.create(field=1)
+        OrderedChild.objects.create(parent=simple)
+        OrderedChild.objects.create(parent=simple)
+
+        async def body():
+            with record_queries() as queries:
+                result = await OrderedChild.objects.all().adelete()
+            return result, queries
+
+        (result, queries), s2a = self._run_native(body)
+        self.assertEqual(result, (2, {"async.OrderedChild": 2}))
+        self.assertEqual(len(queries), 1)
+        self.assertTrue(queries[0].startswith("DELETE"))
         self.assertEqual(s2a, 0)

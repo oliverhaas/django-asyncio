@@ -595,12 +595,12 @@ class Collector:
         _drain_pending_collects() runs it.
         """
         self._async_collecting = True
+        if self.can_fast_delete(objs):
+            self.fast_deletes.append(objs)
+            return
         if isinstance(objs, models.QuerySet):
             objs = [obj async for obj in objs]
         if not objs:
-            return
-        if self.can_fast_delete(objs):
-            self.fast_deletes.append(objs)
             return
         new_objs = self.add(
             objs, source, nullable, reverse_dependency=reverse_dependency
