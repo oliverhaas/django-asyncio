@@ -591,6 +591,33 @@ class NativeAsyncPrefetchTests(TransactionTestCase):
             lambda items: [(item.tag, item.content_object.url) for item in items],
         )
 
+    def test_generic_relations_with_a_cold_content_type_cache(self):
+        cases = [
+            (
+                "content_object",
+                lambda: TaggedItem.objects.prefetch_related("content_object").order_by(
+                    "tag"
+                ),
+                lambda items: [(item.tag, item.content_object.url) for item in items],
+            ),
+            (
+                "tags",
+                lambda: Bookmark.objects.prefetch_related("tags").order_by("url"),
+                lambda bookmarks: [
+                    (bookmark.url, [tag.tag for tag in bookmark.tags.all()])
+                    for bookmark in bookmarks
+                ],
+            ),
+        ]
+        for name, make_queryset, walk in cases:
+
+            async def native():
+                ContentType.objects.clear_cache()
+                return walk([obj async for obj in make_queryset()])
+
+            with self.subTest(name):
+                self.assertParity(lambda: walk(list(make_queryset())), native)
+
     def test_nested_prefetch_back_to_the_parent(self):
         def make_queryset():
             rooms = Room.objects.prefetch_related(

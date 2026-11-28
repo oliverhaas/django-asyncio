@@ -60,6 +60,22 @@ class ContentTypeManager(models.Manager):
         self._add_to_cache(self.db, ct)
         return ct
 
+    async def aget_for_model(self, model, for_concrete_model=True):
+        opts = self._get_opts(model, for_concrete_model)
+        try:
+            return self._get_from_cache(opts)
+        except KeyError:
+            pass
+        try:
+            ct = await self.aget(app_label=opts.app_label, model=opts.model_name)
+        except self.model.DoesNotExist:
+            ct, created = await self.aget_or_create(
+                app_label=opts.app_label,
+                model=opts.model_name,
+            )
+        self._add_to_cache(self.db, ct)
+        return ct
+
     def get_for_models(self, *models, for_concrete_models=True):
         """
         Given *models, return a dictionary mapping {model: content_type}.
@@ -112,6 +128,14 @@ class ContentTypeManager(models.Manager):
             # This could raise a DoesNotExist; that's correct behavior and will
             # make sure that only correct ctypes get stored in the cache dict.
             ct = self.get(pk=id)
+            self._add_to_cache(self.db, ct)
+        return ct
+
+    async def aget_for_id(self, id):
+        try:
+            ct = self._cache[self.db][id]
+        except KeyError:
+            ct = await self.aget(pk=id)
             self._add_to_cache(self.db, ct)
         return ct
 

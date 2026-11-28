@@ -3450,6 +3450,7 @@ async def _aprefetch_level(nodes, waiting, leaves):
         if node.waits():
             waiting.append(node)
             continue
+        await node.aprepare()
         related_objects = node.plan()
         if node.queryset is not None:
             fetching.append(node)
@@ -3606,6 +3607,19 @@ class _PrefetchNode:
             hasattr(type(attr), "get_prefetch_querysets")
             or hasattr(type(attr), "related_manager_cls")
         )
+
+    async def aprepare(self):
+        """
+        Let the descriptor at this level load what plan() reads, for example
+        content types, so that plan() runs no query.
+        """
+        if not self.obj_list:
+            return
+        through_attr = self.lead.prefetch_through.split(LOOKUP_SEP)[self.level]
+        attr = getattr(next(iter(self.obj_list)).__class__, through_attr, None)
+        aprepare = getattr(attr, "_aprepare_prefetch", None)
+        if aprepare is not None:
+            await aprepare(self.obj_list, self.lead.get_current_querysets(self.level))
 
     def plan(self):
         """

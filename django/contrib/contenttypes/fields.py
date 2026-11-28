@@ -253,6 +253,20 @@ class GenericForeignKeyDescriptor:
         ct_querysets, *parts = self._get_prefetch_queryset_parts(instances, querysets)
         return _PrefetchQuerysets(ct_querysets), *parts, None
 
+    async def _aprepare_prefetch(self, instances, querysets=None):
+        """Cache the content types that _get_prefetch_plan() reads."""
+        for queryset in querysets or ():
+            await ContentType.objects.db_manager(queryset.db).aget_for_model(
+                queryset.query.model, for_concrete_model=self.field.for_concrete_model
+            )
+        ct_attname = self.field.model._meta.get_field(self.field.ct_field).attname
+        for using, ct_id in {
+            (instance._state.db, getattr(instance, ct_attname))
+            for instance in instances
+        }:
+            if ct_id is not None:
+                await ContentType.objects.db_manager(using).aget_for_id(ct_id)
+
     def __get__(self, instance, cls=None):
         if instance is None:
             return self
@@ -616,6 +630,17 @@ class ReverseGenericManyToOneDescriptor(ReverseManyToOneDescriptor):
             self.rel.model._default_manager.__class__,
             self.rel,
         )
+
+    async def _aprepare_prefetch(self, instances, querysets=None):
+        """
+        Cache the content types that the related manager of the first instance
+        reads for all the instances.
+        """
+        manager = ContentType.objects.db_manager(next(iter(instances))._state.db)
+        for model in {type(instance) for instance in instances}:
+            await manager.aget_for_model(
+                model, for_concrete_model=self.field.for_concrete_model
+            )
 
 
 def create_generic_related_manager(superclass, rel):
