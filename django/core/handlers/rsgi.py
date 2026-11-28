@@ -3,9 +3,12 @@
 RSGI is Granian's native HTTP protocol, a simpler alternative to ASGI that
 collapses several per-request awaits into single calls:
 
-- One ``await proto()`` returns the full request body (no read-body loop).
 - One ``proto.response_bytes(...)`` sends the response (no chunked send loop).
 - No separate ``receive`` / ``send`` callables; just a single protocol object.
+
+The request body is streamed (``async for chunk in proto``) into a spooled
+temporary file, as under ASGI, so DATA_UPLOAD_MAX_MEMORY_SIZE applies and
+large uploads roll over to disk instead of filling memory.
 
 The trade-off: this handler only works under Granian (or any server that
 implements the RSGI protocol). It cannot replace the ASGI handler for
@@ -16,12 +19,12 @@ as under ASGI; the only difference is the protocol adapter between the
 network and ``BaseHandler.get_response_async``.
 """
 
-import io
 import logging
 import sys
+import tempfile
 import traceback
 from collections import defaultdict
-from contextlib import aclosing
+from contextlib import aclosing, closing
 from functools import cached_property
 
 from asgiref.sync import ThreadSensitiveContext
@@ -52,9 +55,9 @@ def _script_prefix(scope):
 
 
 class RSGIRequest(HttpRequest):
-    """HttpRequest built from a granian RSGI scope and a fully-read body."""
+    """HttpRequest built from a granian RSGI scope and a body file."""
 
-    def __init__(self, scope, body):
+    def __init__(self, scope, body_file):
         self.scope = scope
         self._post_parse_error = False
         self._read_started = False
@@ -115,10 +118,9 @@ class RSGIRequest(HttpRequest):
             self.META["HTTP_COOKIE"] = "; ".join(cookie_header)
         self.META.update({name: ",".join(value) for name, value in _headers.items()})
         self._set_content_type_params(self.META)
-        # Stash body as an in-memory stream. Body is already fully collected
-        # by granian, so unlike ASGI we don't need a SpooledTemporaryFile.
-        self._stream = io.BytesIO(body)
-        self._body = body
+        # Leave _body unset so HttpRequest.body enforces
+        # DATA_UPLOAD_MAX_MEMORY_SIZE and read()/body stay mutually exclusive.
+        self._stream = body_file
         self.resolver_match = None
 
     @cached_property
@@ -179,28 +181,43 @@ class RSGIHandler(base.BaseHandler):
             await self._handle(scope, proto)
 
     async def _handle(self, scope, proto):
-        # Collect the full body in one await. Granian has the entire body
-        # buffered server-side when __rsgi__ is dispatched.
-        body = await proto()
-        set_script_prefix(_script_prefix(scope))
-        await signals.request_started.asend(sender=self.__class__, scope=scope)
-        request, error_response = self._create_request(scope, body)
-        if request is None:
-            await self._send(error_response, proto)
-            await error_response.aclose()
-            return
-        response = await self.get_response_async(request)
-        response._handler_class = self.__class__
-        if isinstance(response, FileResponse):
-            response.block_size = self.chunk_size
-        try:
-            await self._send(response, proto)
-        finally:
-            await response.aclose()
+        body_file = await self._read_body(proto)
+        with closing(body_file):
+            set_script_prefix(_script_prefix(scope))
+            await signals.request_started.asend(sender=self.__class__, scope=scope)
+            request, error_response = self._create_request(scope, body_file)
+            if request is None:
+                await self._send(error_response, proto)
+                await error_response.aclose()
+                return
+            response = await self.get_response_async(request)
+            response._handler_class = self.__class__
+            if isinstance(response, FileResponse):
+                response.block_size = self.chunk_size
+            try:
+                await self._send(response, proto)
+            finally:
+                await response.aclose()
 
-    def _create_request(self, scope, body):
+    async def _read_body(self, proto):
+        """Stream the request body into a file that rolls over to disk."""
+        body_file = tempfile.SpooledTemporaryFile(
+            max_size=settings.FILE_UPLOAD_MAX_MEMORY_SIZE, mode="w+b"
+        )
         try:
-            return self.request_class(scope, body), None
+            # Unlike ASGI, write inline even after rollover to disk: no
+            # sync_to_async hop on the request path.
+            async for chunk in proto:
+                body_file.write(chunk)
+        except BaseException:
+            body_file.close()
+            raise
+        body_file.seek(0)
+        return body_file
+
+    def _create_request(self, scope, body_file):
+        try:
+            return self.request_class(scope, body_file), None
         except UnicodeDecodeError:
             logger.warning(
                 "Bad Request (UnicodeDecodeError)",
