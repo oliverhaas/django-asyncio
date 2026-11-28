@@ -22,7 +22,9 @@ line, up to upstream commit c896b3e536.
 - The `ASGI_THREAD_SENSITIVE` setting turns off the per-request
   `ThreadSensitiveContext` for projects that run no sync code in a request.
 - `DATABASES[alias]["OPTIONS"]["pool"]` also creates an async psycopg pool for
-  the alias.
+  the alias. Under ASGI and RSGI, the end of a request closes the async
+  connections that the request and its tasks opened, whatever the value of
+  `CONN_MAX_AGE`. Use the pool to reuse async connections across requests.
 
 ### Documentation
 
