@@ -1,3 +1,6 @@
+from io import BytesIO
+from types import SimpleNamespace
+
 from asgiref.sync import iscoroutinefunction
 
 from django.conf import settings
@@ -7,6 +10,7 @@ from django.contrib.auth.middleware import (
 )
 from django.contrib.auth.models import User
 from django.core.exceptions import ImproperlyConfigured
+from django.core.handlers.rsgi import RSGIHandler, RSGIRequest
 from django.http import HttpResponse
 from django.test import (
     AsyncRequestFactory,
@@ -89,6 +93,18 @@ class TestRemoteUserMiddlewareAsync(TestCase):
             "/remote_user/", headers={"remote-user": "knownuser"}
         )
         self.assertEqual(response.context["user"].username, "knownuser")
+
+    async def test_remote_user_header_authenticates_rsgi_request(self):
+        await User.objects.acreate(username="knownuser")
+        scope = SimpleNamespace(
+            method="GET",
+            path="/remote_user/",
+            query_string="",
+            headers={"host": "testserver", "remote-user": "knownuser"},
+        )
+        request = RSGIRequest(scope, BytesIO())
+        response = await RSGIHandler().get_response_async(request)
+        self.assertContains(response, "knownuser")
 
     async def test_no_remote_user_header_anonymous(self):
         response = await self.async_client.get("/remote_user/")

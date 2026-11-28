@@ -9,6 +9,7 @@ from django.contrib.auth.backends import RemoteUserBackend
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import ImproperlyConfigured
 from django.core.handlers.asgi import ASGIRequest
+from django.core.handlers.rsgi import RSGIRequest
 from django.shortcuts import resolve_url
 from django.utils.functional import SimpleLazyObject
 
@@ -276,7 +277,7 @@ class RemoteUserMiddleware:
 
     def get_username(self, request):
         if (
-            isinstance(request, ASGIRequest)
+            isinstance(request, (ASGIRequest, RSGIRequest))
             and self.header == RemoteUserMiddleware.header
         ):
             return request.META["HTTP_" + self.header]
