@@ -116,3 +116,38 @@ class AsyncFlatpageFallbackMiddlewareTests(TestCase):
 
         self.assertEqual(response.status_code, 302)
         self.assertIn("/members/", response.url)
+
+    @override_settings(
+        TEMPLATES=[
+            {
+                "BACKEND": "django.template.backends.django.DjangoTemplates",
+                "OPTIONS": {
+                    "context_processors": (
+                        "django.contrib.auth.context_processors.auth",
+                    ),
+                    "loaders": [
+                        (
+                            "django.template.loaders.locmem.Loader",
+                            {"flatpages/default.html": "{{ user }}"},
+                        )
+                    ],
+                },
+            }
+        ]
+    )
+    async def test_async_template_reads_the_async_user(self):
+        def sync_user():
+            raise AssertionError("request.user was loaded synchronously.")
+
+        async def auser():
+            return AnonymousUser()
+
+        request = self.request_factory.get("/flatpage/")
+        request.user = SimpleLazyObject(sync_user)
+        request.auser = auser
+        middleware = FlatpageFallbackMiddleware(self._make_404_get_response())
+
+        response = await middleware(request)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b"AnonymousUser")
