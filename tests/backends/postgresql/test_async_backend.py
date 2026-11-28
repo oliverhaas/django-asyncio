@@ -1,6 +1,6 @@
 import unittest
 
-from django.db import connection
+from django.db import DatabaseError, connection
 from django.test import SimpleTestCase
 
 try:
@@ -57,3 +57,13 @@ class AsyncConnectionTests(SimpleTestCase):
             await new_connection.aclose()
         self.assertEqual(row, (42,))
         self.assertEqual(new_connection.queries[-1]["sql"], "SELECT 42")
+
+    async def test_failed_init_does_not_publish_connection(self):
+        new_connection = async_connection_copy(assume_role="django_nonexistent_role")
+        try:
+            with self.assertRaises(DatabaseError):
+                await new_connection.aensure_connection()
+            with self.assertRaises(DatabaseError):
+                await new_connection.aensure_connection()
+        finally:
+            await new_connection.aclose()

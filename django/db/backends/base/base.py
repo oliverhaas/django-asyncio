@@ -836,7 +836,12 @@ class BaseDatabaseWrapper:
             "method"
         )
 
-    async def ainit_connection_state(self):
+    async def ainit_connection_state(self, connection):
+        """
+        Initialize `connection`, a new async connection. aconnect() publishes
+        it as self.async_connection only after this returns, so use it
+        directly: acursor() would wait for aconnect() and deadlock.
+        """
         if self.alias not in RAN_DB_VERSION_CHECK:
             await self.acheck_database_version_supported()
             RAN_DB_VERSION_CHECK.add(self.alias)
@@ -866,11 +871,31 @@ class BaseDatabaseWrapper:
         self.errors_occurred = False
         self.health_check_done = True
         conn_params = self.get_connection_params()
-        self.async_connection = await self.aget_new_connection(conn_params)
-        await self.aset_autocommit(self.settings_dict["AUTOCOMMIT"])
-        await self.ainit_connection_state()
+        connection = await self.aget_new_connection(conn_params)
+        # aensure_connection() returns without the lock once
+        # self.async_connection is set, so set it only after initialization.
+        try:
+            autocommit = self.settings_dict["AUTOCOMMIT"]
+            if autocommit:
+                await self._aset_autocommit(autocommit, connection)
+            else:
+                with debug_transaction(self, "BEGIN"):
+                    await self._aset_autocommit(autocommit, connection)
+            self.autocommit = autocommit
+            await self.ainit_connection_state(connection)
+        except BaseException:
+            try:
+                await self._aclose_connection(connection)
+            except Exception:
+                logger.debug("Error closing async connection", exc_info=True)
+            raise
+        self.async_connection = connection
         connection_created.send(sender=self.__class__, connection=self)
         self.run_on_commit = []
+
+    async def _aclose_connection(self, connection):
+        """Close an async connection that aconnect() didn't publish."""
+        await connection.close()
 
     def _aensure_connection_lock(self):
         # Return an asyncio.Lock bound to the running loop, creating it on
@@ -1006,7 +1031,10 @@ class BaseDatabaseWrapper:
         self.validate_thread_sharing()
         await self._asavepoint_commit(sid)
 
-    async def _aset_autocommit(self, autocommit):
+    async def _aset_autocommit(self, autocommit, connection=None):
+        """
+        Set autocommit on `connection`, or on self.async_connection if None.
+        """
         raise NotImplementedError(
             "subclasses of BaseDatabaseWrapper may require an _aset_autocommit() "
             "method"

@@ -715,12 +715,19 @@ class DatabaseWrapper(BaseDatabaseWrapper):
                 else:
                     return await self.async_connection.close()
 
-    async def ainit_connection_state(self):
-        await super().ainit_connection_state()
-        if self.async_connection is not None and not self.async_pool:
-            commit = await self._aconfigure_connection(self.async_connection)
-            if commit and not await self.aget_autocommit():
-                await self.async_connection.commit()
+    async def _aclose_connection(self, connection):
+        if self.async_pool:
+            # The pool discards or resets the connection.
+            await connection._pool.putconn(connection)
+        else:
+            await connection.close()
+
+    async def ainit_connection_state(self, connection):
+        await super().ainit_connection_state(connection)
+        if not self.async_pool:
+            commit = await self._aconfigure_connection(connection)
+            if commit and not self.autocommit:
+                await connection.commit()
 
     def acreate_cursor(self, name=None):
         if name:
@@ -765,9 +772,11 @@ class DatabaseWrapper(BaseDatabaseWrapper):
             )
         )
 
-    async def _aset_autocommit(self, autocommit):
+    async def _aset_autocommit(self, autocommit, connection=None):
+        if connection is None:
+            connection = self.async_connection
         with self.wrap_database_errors:
-            await self.async_connection.set_autocommit(autocommit)
+            await connection.set_autocommit(autocommit)
 
     async def ais_usable(self):
         if self.async_connection is None:
