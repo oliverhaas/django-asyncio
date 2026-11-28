@@ -595,6 +595,28 @@ class NativeAsyncAtomicTests(NativeAsyncTestMixin, TransactionTestCase):
         self.assertEqual(count, 0)
         self.assertEqual(s2a, 0)
 
+    def test_atomic_decorates_coroutine_functions(self):
+        @transaction.atomic
+        async def create_and_fail():
+            await SimpleModel.objects.acreate(field=1)
+            raise ValueError("boom")
+
+        @transaction.atomic(savepoint=False)
+        async def create():
+            await SimpleModel.objects.acreate(field=2)
+
+        async def body():
+            with contextlib.suppress(ValueError):
+                await create_and_fail()
+            await create()
+            return [
+                f async for f in SimpleModel.objects.values_list("field", flat=True)
+            ]
+
+        fields, s2a = self._run_native(body)
+        self.assertEqual(fields, [2])
+        self.assertEqual(s2a, 0)
+
     def test_atomic_nested_savepoint_native(self):
         from django.db import transaction
 

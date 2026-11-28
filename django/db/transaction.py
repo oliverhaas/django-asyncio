@@ -214,6 +214,17 @@ class Atomic(ContextDecorator):
         self._from_testcase = False
         self._async_native = False
 
+    def __call__(self, func):
+        if not iscoroutinefunction(func):
+            return super().__call__(func)
+
+        @wraps(func)
+        async def inner(*args, **kwargs):
+            async with self._recreate_cm():
+                return await func(*args, **kwargs)
+
+        return inner
+
     def __enter__(self):
         connection = get_connection(self.using)
 
