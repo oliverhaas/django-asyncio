@@ -13,16 +13,27 @@ open is bound to a dead loop and blocks test-database destruction. The
 ``_aclosing`` helper enforces that.
 """
 
+import asyncio
 import contextlib
 import unittest
 
+from asgiref.testing import ApplicationCommunicator
+
+from django.core.asgi import get_asgi_application
 from django.db import (
     aclose_old_connections,
     close_old_connections,
     connection,
     connections,
 )
-from django.test import SimpleTestCase, TransactionTestCase
+from django.http import HttpResponse
+from django.test import (
+    AsyncRequestFactory,
+    SimpleTestCase,
+    TransactionTestCase,
+    override_settings,
+)
+from django.urls import path
 
 
 @contextlib.asynccontextmanager
@@ -179,3 +190,47 @@ class AsyncPostgresPoolTests(TransactionTestCase):
                 self.assertEqual(val, 99)
         finally:
             connection.settings_dict["OPTIONS"] = original_options
+
+
+view_connections = []
+
+
+def sync_query_view(request):
+    with connections["default"].cursor() as cursor:
+        cursor.execute("SELECT 1")
+    view_connections.append(connections["default"])
+    return HttpResponse()
+
+
+urlpatterns = [path("sync-query/", sync_query_view)]
+
+
+@unittest.skipUnless(
+    connection.vendor == "postgresql",
+    "SQLite ignores close() on the in-memory test database.",
+)
+@override_settings(ROOT_URLCONF=__name__)
+class ThreadSensitiveWorkerConnectionTests(SimpleTestCase):
+    """request_finished closes the connections a sync view opened."""
+
+    databases = {"default"}
+
+    def test_request_finished_closes_sync_view_connection(self):
+        self.addCleanup(view_connections.clear)
+        application = get_asgi_application()
+        scope = AsyncRequestFactory()._base_scope(path="/sync-query/")
+
+        async def request():
+            communicator = ApplicationCommunicator(application, scope)
+            await communicator.send_input({"type": "http.request"})
+            response_start = await communicator.receive_output()
+            await communicator.receive_output()
+            await communicator.wait()
+            return response_start["status"]
+
+        status = asyncio.run(request())
+        [view_connection] = view_connections
+        if view_connection.connection is not None:
+            self.addCleanup(view_connection.connection.close)
+        self.assertEqual(status, 200)
+        self.assertIsNone(view_connection.connection)

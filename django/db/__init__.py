@@ -1,3 +1,5 @@
+from asgiref.sync import SyncToAsync, sync_to_async
+
 from django.core import signals
 from django.db.utils import (
     DEFAULT_DB_ALIAS,
@@ -66,7 +68,9 @@ signals.request_started.connect(areset_queries, run_sync=False)
 # close_old_connections evicts the sync connection slot; aclose_old_connections
 # evicts the async slot (`connection.async_connection`) natively on the event
 # loop. Registered sync-only / async-only respectively so the ASGI request path
-# pays no sync_to_async hop here.
+# pays no sync_to_async hop here. Connections are per thread: if a sync view ran
+# on the request's worker thread, aclose_old_connections() closes its
+# connections on that thread.
 def close_old_connections(**kwargs):
     for conn in connections.all(initialized_only=True):
         conn.close_if_unusable_or_obsolete()
@@ -75,6 +79,9 @@ def close_old_connections(**kwargs):
 async def aclose_old_connections(**kwargs):
     for conn in connections.all(initialized_only=True):
         await conn.aclose_if_unusable_or_obsolete()
+    context = SyncToAsync.thread_sensitive_context.get(None)
+    if context is not None and context in SyncToAsync.context_to_thread_executor:
+        await sync_to_async(close_old_connections, thread_sensitive=True)()
 
 
 signals.request_started.connect(close_old_connections, run_async=False)
