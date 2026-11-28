@@ -24,6 +24,7 @@ from django.http import (
     parse_cookie,
 )
 from django.urls import set_script_prefix
+from django.utils.version import PY314
 
 logger = logging.getLogger("django.request")
 
@@ -216,9 +217,16 @@ class ASGIHandler(base.BaseHandler):
             try:
                 try:
                     async with asyncio.TaskGroup() as tg:
-                        tg.create_task(self.listen_for_disconnect(receive))
-                        response = await self.run_get_response(request)
-                        await self.send_response(response, send)
+                        # A fast sync view on Python 3.14+ never yields, so the
+                        # listener starts eagerly to see a queued disconnect.
+                        coro = self.listen_for_disconnect(receive)
+                        if PY314:
+                            listener = tg.create_task(coro, eager_start=True)
+                        else:
+                            listener = tg.create_task(coro)
+                        if not listener.done():
+                            response = await self.run_get_response(request)
+                            await self.send_response(response, send)
                         raise RequestProcessed
                 except* (RequestProcessed, RequestAborted):
                     pass
