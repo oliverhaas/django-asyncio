@@ -12,6 +12,17 @@ The fork is experimental. The `benchmark results
 <https://github.com/oliverhaas/django-asyncio/blob/main/benchmarks/RESULTS.md>`_
 compare it with upstream Django.
 
+Requirements
+============
+
+* Python 3.12 or later.
+* For the native async path: PostgreSQL 16 or later and psycopg 3.1.12 or
+  later, for example ``pip install "psycopg[binary,pool]"``. The ``pool``
+  extra is needed only for connection pooling.
+
+With psycopg2 or another database, the async API runs the sync code in
+``sync_to_async``, as in Django.
+
 Versions
 ========
 
@@ -28,6 +39,65 @@ with uv::
 
     [tool.uv]
     override-dependencies = ["django; sys_platform == 'never'"]
+
+Serving the project
+===================
+
+Under an ASGI server, use the ``asgi.py`` file of the project, as in Django.
+
+Under `Granian <https://github.com/emmett-framework/granian>`_, the RSGI
+handler talks to the server without the ASGI layer. Add a ``rsgi.py`` file
+next to ``asgi.py``::
+
+    import os
+
+    from django.core.rsgi import get_rsgi_application
+
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "myproject.settings")
+
+    application = get_rsgi_application()
+
+Then start Granian with the RSGI interface::
+
+    granian --interface rsgi myproject.rsgi:application
+
+Settings
+========
+
+``ASGI_THREAD_SENSITIVE``
+    Default: ``True``. The ASGI and RSGI handlers run each request in an
+    asgiref ``ThreadSensitiveContext``, so the sync code of a request runs on
+    one thread. Set it to ``False`` only if no sync view, sync middleware or
+    ``sync_to_async(thread_sensitive=True)`` call runs during a request. With
+    ``False``, Django does not close the database connections of sync code at
+    the end of a request.
+
+``DATABASES[alias]["OPTIONS"]["pool"]``
+    On PostgreSQL with psycopg 3, the pool options create a sync pool and an
+    async pool for the alias. ``CONN_MAX_AGE`` must be ``0``.
+
+Known issues
+============
+
+* The async pool of an alias is shared by the process and belongs to the
+  event loop that opened it. Use it with one event loop per process, as in an
+  ASGI or RSGI server. Code that calls ``asyncio.run()`` must call
+  ``await connection.aclose_pool()`` before the loop ends, or
+  ``asyncio.run()`` can hang.
+* Under RSGI, a client that disconnects does not cancel the view. After the
+  request body grows past ``FILE_UPLOAD_MAX_MEMORY_SIZE``, the writes to the
+  temporary file block the event loop. ``FileResponse`` is sent in chunks, not
+  with Granian's file response.
+* These async methods still use ``sync_to_async`` on PostgreSQL:
+  ``aexplain()``, the iteration of ``raw()`` querysets, ``abulk_create()`` for
+  models with ``order_with_respect_to``, and the write methods of a
+  ``GenericRelation`` manager (``aadd()``, ``aremove()``, ``aclear()``,
+  ``aset()``, ``acreate()``, ``aget_or_create()`` and
+  ``aupdate_or_create()``).
+* In async code, the manager of a ``GenericRelation`` raises
+  ``SynchronousOnlyOperation`` when the content type of the model is not
+  cached, as in Django. Call
+  ``await ContentType.objects.aget_for_model(Model)`` first.
 
 The rest of this file is the README of Django.
 
