@@ -610,6 +610,13 @@ class GenericRelation(ForeignObject):
             }
         )
 
+    async def abulk_related_objects(self, objs, using=DEFAULT_DB_ALIAS):
+        # Fill the content type cache without a sync query.
+        await ContentType.objects.db_manager(using).aget_for_model(
+            self.model, for_concrete_model=self.for_concrete_model
+        )
+        return self.bulk_related_objects(objs, using)
+
 
 class ReverseGenericManyToOneDescriptor(ReverseManyToOneDescriptor):
     """

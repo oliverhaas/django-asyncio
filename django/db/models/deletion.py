@@ -630,11 +630,15 @@ class Collector:
         if collect_related:
             await self._acollect_related(new_objs, model, keep_parents)
             for field in model._meta.private_fields:
-                if hasattr(field, "bulk_related_objects"):
+                if hasattr(field, "abulk_related_objects"):
+                    sub_objs = await field.abulk_related_objects(new_objs, self.using)
+                elif hasattr(field, "bulk_related_objects"):
                     sub_objs = field.bulk_related_objects(new_objs, self.using)
-                    await self.acollect(
-                        sub_objs, source=model, nullable=True, fail_on_restricted=False
-                    )
+                else:
+                    continue
+                await self.acollect(
+                    sub_objs, source=model, nullable=True, fail_on_restricted=False
+                )
 
     async def _drain_pending_collects(self):
         """Finish the collects that on_delete handlers queued."""

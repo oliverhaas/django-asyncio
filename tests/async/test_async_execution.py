@@ -19,6 +19,7 @@ import unittest
 
 from asgiref import sync as asgiref_sync
 
+from django.contrib.contenttypes.models import ContentType
 from django.db import (
     DEFAULT_DB_ALIAS,
     IntegrityError,
@@ -822,6 +823,20 @@ class NativeAsyncCollectorTests(NativeAsyncTestMixin, TransactionTestCase):
             },
         )
         self.assertIs(CascadeBase.objects.exists(), False)
+        self.assertIs(Tag.objects.exists(), False)
+        self.assertEqual(s2a, 0)
+
+    def test_cascade_collects_generic_relations_with_a_cold_content_type_cache(self):
+        simple = SimpleModel.objects.create(field=1)
+        child = CascadeChild.objects.create(simple=simple)
+        Tag.objects.create(content_object=child)
+        ContentType.objects.clear_cache()
+
+        async def body():
+            return await simple.adelete()
+
+        (count, per_model), s2a = self._run_native(body)
+        self.assertEqual(per_model["async.Tag"], 1)
         self.assertIs(Tag.objects.exists(), False)
         self.assertEqual(s2a, 0)
 
