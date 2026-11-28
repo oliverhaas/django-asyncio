@@ -18,7 +18,13 @@ import unittest
 
 from asgiref import sync as asgiref_sync
 
-from django.db import DEFAULT_DB_ALIAS, connection, connections
+from django.db import (
+    DEFAULT_DB_ALIAS,
+    IntegrityError,
+    connection,
+    connections,
+    transaction,
+)
 from django.db.models.functions import Abs
 from django.db.models.sql.compiler import SQLCompiler
 from django.test import TransactionTestCase, override_settings
@@ -566,6 +572,26 @@ class NativeAsyncAtomicTests(NativeAsyncTestMixin, TransactionTestCase):
         fields, s2a = self._run_native(body)
         # Outer commits (field=1); inner savepoint rolled back (no field=2).
         self.assertEqual(fields, [1])
+        self.assertEqual(s2a, 0)
+
+    def test_failed_get_or_create_keeps_outer_transaction_usable(self):
+        DBDefaultPK.objects.create(code="en")
+        methods = [
+            DBDefaultPK.objects.aget_or_create,
+            DBDefaultPK.objects.aupdate_or_create,
+        ]
+
+        async def body():
+            counts = []
+            for method in methods:
+                async with transaction.atomic():
+                    with self.assertRaises(IntegrityError):
+                        await method(code__startswith="z", defaults={"code": "en"})
+                    counts.append(await DBDefaultPK.objects.acount())
+            return counts
+
+        counts, s2a = self._run_native(body)
+        self.assertEqual(counts, [1, 1])
         self.assertEqual(s2a, 0)
 
 

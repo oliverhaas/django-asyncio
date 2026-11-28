@@ -1406,7 +1406,7 @@ class QuerySet(AltersData):
         except self.model.DoesNotExist:
             params = self._extract_model_params(defaults, **kwargs)
             try:
-                async with transaction._async_atomic(using=self.db):
+                async with transaction.atomic(using=self.db):
                     params = dict(resolve_callables(params))
                     return await self.acreate(**params), True
             except IntegrityError:
@@ -1477,7 +1477,7 @@ class QuerySet(AltersData):
         update_defaults = defaults or {}
         if create_defaults is None:
             create_defaults = update_defaults
-        async with transaction._async_atomic(using=self.db):
+        async with transaction.atomic(using=self.db):
             obj, created = await self.select_for_update().aget_or_create(
                 create_defaults, **kwargs
             )
