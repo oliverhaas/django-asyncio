@@ -669,7 +669,11 @@ class DatabaseWrapper(BaseDatabaseWrapper):
         else:
             connection = await self.Database.AsyncConnection.connect(**conn_params)
         if set_isolation_level:
-            await connection.set_isolation_level(self.isolation_level)
+            try:
+                await connection.set_isolation_level(self.isolation_level)
+            except BaseException:
+                await self._aclose_connection(connection)
+                raise
         self._pg_version = connection.info.server_version
         return connection
 

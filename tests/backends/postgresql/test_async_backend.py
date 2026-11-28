@@ -1,11 +1,16 @@
 import unittest
+from unittest import mock
 
 from django.db import DatabaseError, connection
 from django.db.backends.signals import connection_created
 from django.test import SimpleTestCase
 
 try:
-    from django.db.backends.postgresql.psycopg_any import errors, is_psycopg3
+    from django.db.backends.postgresql.psycopg_any import (
+        IsolationLevel,
+        errors,
+        is_psycopg3,
+    )
 except ImportError:
     is_psycopg3 = False
 
@@ -68,6 +73,27 @@ class AsyncConnectionTests(SimpleTestCase):
                 await new_connection.aensure_connection()
         finally:
             await new_connection.aclose()
+
+    async def test_failed_isolation_level_closes_connection(self):
+        opened = []
+
+        async def set_isolation_level(self, value):
+            opened.append(self)
+            raise errors.OperationalError("isolation level")
+
+        new_connection = async_connection_copy(
+            isolation_level=IsolationLevel.SERIALIZABLE
+        )
+        with (
+            mock.patch.object(
+                new_connection.Database.AsyncConnection,
+                "set_isolation_level",
+                set_isolation_level,
+            ),
+            self.assertRaises(DatabaseError),
+        ):
+            await new_connection.aensure_connection()
+        self.assertIs(opened[0].closed, True)
 
     async def test_connection_created_async_receiver(self):
         created = []
