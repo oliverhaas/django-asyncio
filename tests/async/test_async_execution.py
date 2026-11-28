@@ -21,7 +21,7 @@ from asgiref import sync as asgiref_sync
 from django.db import DEFAULT_DB_ALIAS, connection, connections
 from django.db.models.functions import Abs
 from django.db.models.sql.compiler import SQLCompiler
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 
 from .models import (
     DBDefaultOneToOnePK,
@@ -627,4 +627,36 @@ class NativeAsyncBatchTests(NativeAsyncTestMixin, TransactionTestCase):
         (results, executes), s2a = self._run_native(body)
         self.assertEqual(results, [[[(2,), (3,)]], [], [[(3,), (2,), (1,)]]])
         self.assertEqual(executes, 2)
+        self.assertEqual(s2a, 0)
+
+
+class ReadOtherRouter:
+    def db_for_read(self, model, **hints):
+        return "other"
+
+    def db_for_write(self, model, **hints):
+        return DEFAULT_DB_ALIAS
+
+
+@unittest.skipUnless(
+    connection.vendor == "postgresql",
+    "Native async execution path is currently postgresql-only.",
+)
+@override_settings(DATABASE_ROUTERS=[ReadOtherRouter()])
+class NativeAsyncWriteRoutingTests(NativeAsyncTestMixin, TransactionTestCase):
+    available_apps = ["async"]
+    databases = {"default", "other"}
+
+    def test_aupdate_runs_on_the_write_database(self):
+        SimpleModel.objects.using(DEFAULT_DB_ALIAS).create(field=1)
+
+        async def body():
+            try:
+                return await SimpleModel.objects.filter(field=1).aupdate(field=2)
+            finally:
+                await connections["other"].aclose()
+
+        rows, s2a = self._run_native(body)
+        self.assertEqual(rows, 1)
+        self.assertEqual(SimpleModel.objects.using(DEFAULT_DB_ALIAS).get().field, 2)
         self.assertEqual(s2a, 0)

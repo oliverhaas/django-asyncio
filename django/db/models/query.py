@@ -954,6 +954,7 @@ class QuerySet(AltersData):
         # TestCase): model construction can itself perform sync DB I/O (a
         # GenericForeignKey resolving its ContentType), which must run on the
         # sync connection, and the sync transaction must see the new row.
+        self._for_write = True
         if not _use_native_async(self.db):
             return await sync_to_async(self.create)(**kwargs)
         reverse_one_to_one_fields = frozenset(kwargs).intersection(
@@ -965,7 +966,6 @@ class QuerySet(AltersData):
                 % ", ".join(reverse_one_to_one_fields)
             )
         obj = self.model(**kwargs)
-        self._for_write = True
         await obj.asave(force_insert=True, using=self.db)
         obj._state.fetch_mode = self._fetch_mode
         return obj
@@ -1191,6 +1191,7 @@ class QuerySet(AltersData):
     ):
         # order_with_respect_to needs an extra async query to compute _order;
         # defer that (and non-async backends / async_to_sync) to the sync path.
+        self._for_write = True
         if (
             not _use_native_async(self.db)
             or self.model._meta.order_with_respect_to is not None
@@ -1224,7 +1225,6 @@ class QuerySet(AltersData):
             update_fields,
             unique_fields,
         )
-        self._for_write = True
         fields = [f for f in opts.concrete_fields if not f.generated]
         objs = list(objs)
         objs_with_pk, objs_without_pk = self._prepare_for_bulk_create(objs)
@@ -1346,6 +1346,7 @@ class QuerySet(AltersData):
     bulk_update.alters_data = True
 
     async def abulk_update(self, objs, fields, batch_size=None):
+        self._for_write = True
         if not _use_native_async(self.db):
             return await sync_to_async(self.bulk_update)(
                 objs=objs,
@@ -1394,12 +1395,12 @@ class QuerySet(AltersData):
     get_or_create.alters_data = True
 
     async def aget_or_create(self, defaults=None, **kwargs):
+        self._for_write = True
         if not _use_native_async(self.db):
             return await sync_to_async(self.get_or_create)(
                 defaults=defaults,
                 **kwargs,
             )
-        self._for_write = True
         try:
             return await self.aget(**kwargs), False
         except self.model.DoesNotExist:
@@ -1466,6 +1467,7 @@ class QuerySet(AltersData):
     update_or_create.alters_data = True
 
     async def aupdate_or_create(self, defaults=None, create_defaults=None, **kwargs):
+        self._for_write = True
         if not _use_native_async(self.db):
             return await sync_to_async(self.update_or_create)(
                 defaults=defaults,
@@ -1475,7 +1477,6 @@ class QuerySet(AltersData):
         update_defaults = defaults or {}
         if create_defaults is None:
             create_defaults = update_defaults
-        self._for_write = True
         async with transaction._async_atomic(using=self.db):
             obj, created = await self.select_for_update().aget_or_create(
                 create_defaults, **kwargs
@@ -1814,7 +1815,9 @@ class QuerySet(AltersData):
     delete.queryset_only = True
 
     async def adelete(self):
-        if not _use_native_async(self.db):
+        del_query = self._chain()
+        del_query._for_write = True
+        if not _use_native_async(del_query.db):
             return await sync_to_async(self.delete)()
         self._not_support_combined_queries("delete")
         if self.query.is_sliced:
@@ -1824,8 +1827,6 @@ class QuerySet(AltersData):
         if self._fields is not None:
             raise TypeError("Cannot call delete() after .values() or .values_list()")
 
-        del_query = self._chain()
-        del_query._for_write = True
         del_query.query.select_for_update = False
         del_query.query.select_related = False
         del_query.query.clear_ordering(force=True)
@@ -1909,11 +1910,11 @@ class QuerySet(AltersData):
     update.alters_data = True
 
     async def aupdate(self, **kwargs):
-        db = self.db
-        if not _use_native_async(db):
+        self._for_write = True
+        if not _use_native_async(self.db):
             return await sync_to_async(self.update)(**kwargs)
         query = self._chain_update_query(kwargs)
-        rows = await query.get_compiler(db).aexecute_sql(ROW_COUNT)
+        rows = await query.get_compiler(self.db).aexecute_sql(ROW_COUNT)
         self._result_cache = None
         return rows
 
