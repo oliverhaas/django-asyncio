@@ -23,7 +23,14 @@ from django.db.models.functions import Abs
 from django.db.models.sql.compiler import SQLCompiler
 from django.test import TransactionTestCase
 
-from .models import ManyToManyModel, RelatedModel, SimpleModel
+from .models import (
+    DBDefaultOneToOnePK,
+    DBDefaultPK,
+    ManyToManyModel,
+    OrderedChild,
+    RelatedModel,
+    SimpleModel,
+)
 
 
 class NativeAsyncTestMixin:
@@ -203,6 +210,36 @@ class NativeAsyncReadTests(NativeAsyncTestMixin, TransactionTestCase):
         self.assertEqual(partial, 101)
         self.assertEqual(s2a, 0)
         self.assertEqual(SimpleModel.objects.get(pk=inserted_pk).field, 8)
+
+    def test_asave_order_with_respect_to_native(self):
+        async def body():
+            parent = await SimpleModel.objects.acreate(field=1)
+            first = OrderedChild(parent=parent)
+            await first.asave()
+            second = await OrderedChild.objects.acreate(parent=parent)
+            return parent.pk, first.pk, second.pk
+
+        (parent_pk, first_pk, second_pk), s2a = self._run_native(body)
+        self.assertEqual(s2a, 0)
+        parent = SimpleModel.objects.get(pk=parent_pk)
+        self.assertEqual(list(parent.get_orderedchild_order()), [first_pk, second_pk])
+        first = OrderedChild.objects.get(pk=first_pk)
+        self.assertEqual(first.get_next_in_order().pk, second_pk)
+
+    def test_asave_pk_db_default_skips_python_default_native(self):
+        DBDefaultPK.objects.create(code="kr")
+        DBDefaultPK.objects.create(code="tr")
+
+        async def body():
+            related = DBDefaultPK()
+            obj = DBDefaultOneToOnePK(code_id=related.pk)
+            await related.asave()
+            await obj.asave()
+            return obj.code_id
+
+        code, s2a = self._run_native(body)
+        self.assertNotEqual(code, "tr")
+        self.assertEqual(s2a, 0)
 
     def test_arefresh_from_db_native(self):
         async def body():

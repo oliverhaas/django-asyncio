@@ -13,3 +13,24 @@ class SimpleModel(models.Model):
 
 class ManyToManyModel(models.Model):
     simples = models.ManyToManyField("SimpleModel")
+
+
+class OrderedChild(models.Model):
+    parent = models.ForeignKey(SimpleModel, models.CASCADE)
+
+    class Meta:
+        order_with_respect_to = "parent"
+
+
+class DBDefaultPK(models.Model):
+    code = models.CharField(primary_key=True, max_length=2, db_default="en")
+
+
+class DBDefaultOneToOnePK(models.Model):
+    code = models.OneToOneField(
+        DBDefaultPK,
+        models.CASCADE,
+        primary_key=True,
+        default="tr",
+        db_default="kr",
+    )

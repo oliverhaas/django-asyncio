@@ -1131,7 +1131,9 @@ class Model(AltersData, metaclass=ModelBase):
                 for f in non_pks_non_generated
                 if f.name in update_fields or f.attname in update_fields
             ]
-        if not self._is_pk_set(meta):
+        if not self._is_pk_set(meta) and not isinstance(
+            getattr(self, meta.pk.attname), DatabaseDefault
+        ):
             pk_val = meta.pk.get_pk_value_on_save(self)
             setattr(self, meta.pk.attname, pk_val)
         pk_set = self._is_pk_set(meta)
@@ -1189,6 +1191,21 @@ class Model(AltersData, metaclass=ModelBase):
                     "Save with update_fields did not affect any rows."
                 )
         if not updated:
+            if meta.order_with_respect_to:
+                field = meta.order_with_respect_to
+                filter_args = field.get_filter_kwargs_for_object(self)
+                self._order = (
+                    await cls._base_manager.using(using)
+                    .filter(**filter_args)
+                    .aaggregate(
+                        _order__max=Coalesce(
+                            ExpressionWrapper(
+                                Max("_order") + Value(1), output_field=IntegerField()
+                            ),
+                            Value(0),
+                        ),
+                    )
+                )["_order__max"]
             insert_fields = [
                 f
                 for f in meta.local_concrete_fields
