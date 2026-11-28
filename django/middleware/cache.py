@@ -252,10 +252,11 @@ class UpdateCacheMiddleware:
             cache_key = await _alearn_cache_key(
                 request, response, timeout, self.key_prefix, cache
             )
-            if hasattr(response, "render") and callable(response.render):
-                # TemplateResponse.add_post_render_callback only accepts sync
-                # callables; schedule a sync set on render completion. This
-                # path is rare in async views.
+            if (
+                hasattr(response, "render")
+                and callable(response.render)
+                and not response.is_rendered
+            ):
                 response.add_post_render_callback(
                     lambda r: cache.set(cache_key, r, timeout)
                 )
