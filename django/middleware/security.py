@@ -29,20 +29,14 @@ class SecurityMiddleware:
     def __call__(self, request):
         if iscoroutinefunction(self):
             return self.__acall__(request)
-        redirect = self._maybe_redirect(request)
-        if redirect is not None:
-            return redirect
-        response = self.get_response(request)
-        return self._apply_security_headers(request, response)
+        response = self.process_request(request) or self.get_response(request)
+        return self.process_response(request, response)
 
     async def __acall__(self, request):
-        redirect = self._maybe_redirect(request)
-        if redirect is not None:
-            return redirect
-        response = await self.get_response(request)
-        return self._apply_security_headers(request, response)
+        response = self.process_request(request) or await self.get_response(request)
+        return self.process_response(request, response)
 
-    def _maybe_redirect(self, request):
+    def process_request(self, request):
         path = request.path.lstrip("/")
         if (
             self.redirect
@@ -53,19 +47,8 @@ class SecurityMiddleware:
             return HttpResponsePermanentRedirect(
                 "https://%s%s" % (host, request.get_full_path())
             )
-        return None
-
-    # Legacy process_request / process_response aliases. These are kept so
-    # third-party code (and the existing sync test helpers) that drove the
-    # MiddlewareMixin-era API continue to work. The async hot path goes
-    # through __acall__ and never calls these.
-    def process_request(self, request):
-        return self._maybe_redirect(request)
 
     def process_response(self, request, response):
-        return self._apply_security_headers(request, response)
-
-    def _apply_security_headers(self, request, response):
         if (
             self.sts_seconds
             and request.is_secure()

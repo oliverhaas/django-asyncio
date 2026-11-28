@@ -44,17 +44,11 @@ class CommonMiddleware:
     def __call__(self, request):
         if iscoroutinefunction(self):
             return self.__acall__(request)
-        short_circuit = self.process_request(request)
-        if short_circuit is not None:
-            return short_circuit
-        response = self.get_response(request)
+        response = self.process_request(request) or self.get_response(request)
         return self.process_response(request, response)
 
     async def __acall__(self, request):
-        short_circuit = self.process_request(request)
-        if short_circuit is not None:
-            return short_circuit
-        response = await self.get_response(request)
+        response = self.process_request(request) or await self.get_response(request)
         return self.process_response(request, response)
 
     def process_request(self, request):
