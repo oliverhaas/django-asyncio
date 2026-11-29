@@ -32,6 +32,11 @@ class SessionStorage(BaseStorage):
             True,
         )
 
+    async def aupdate(self, response):
+        if self.used or self.added_new:
+            await self.request.session._aget_session()
+        return self.update(response)
+
     def _store(self, messages, response, *args, **kwargs):
         """
         Store a list of messages to the request's session.

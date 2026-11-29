@@ -4,7 +4,12 @@ from django.core import mail
 from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse, HttpResponseNotFound
 from django.middleware.common import BrokenLinkEmailsMiddleware, CommonMiddleware
-from django.test import AsyncRequestFactory, SimpleTestCase, override_settings
+from django.test import (
+    AsyncRequestFactory,
+    RequestFactory,
+    SimpleTestCase,
+    override_settings,
+)
 
 
 async def get_response_empty(request):
@@ -69,6 +74,20 @@ class CommonMiddlewareAsyncTests(SimpleTestCase):
             response.headers["Location"],
             f"{request.scheme}://www.testserver/path/",
         )
+
+    @override_settings(PREPEND_WWW=True, APPEND_SLASH=False)
+    async def test_prepend_www_redirect_gets_content_length(self):
+        request = self.async_request_factory.get("/path/")
+        response = await CommonMiddleware(get_response_empty)(request)
+        self.assertEqual(response.status_code, 301)
+        self.assertEqual(response.headers["Content-Length"], "0")
+
+    @override_settings(PREPEND_WWW=True, APPEND_SLASH=False)
+    def test_prepend_www_redirect_gets_content_length_sync(self):
+        request = RequestFactory().get("/path/")
+        response = CommonMiddleware(lambda request: HttpResponse())(request)
+        self.assertEqual(response.status_code, 301)
+        self.assertEqual(response.headers["Content-Length"], "0")
 
     async def test_content_length_set_on_async_response(self):
         """

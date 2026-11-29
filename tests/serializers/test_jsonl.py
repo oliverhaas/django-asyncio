@@ -4,11 +4,12 @@ import re
 
 from django.core import serializers
 from django.core.serializers.base import DeserializationError
+from django.core.serializers.jsonl import Deserializer as JsonlDeserializer
 from django.db import models
 from django.test import TestCase, TransactionTestCase
 from django.test.utils import isolate_apps
 
-from .models import Score
+from .models import Category, Score
 from .tests import SerializersTestBase, SerializersTransactionTestBase
 
 
@@ -84,6 +85,33 @@ class JsonlSerializerTestCase(SerializersTestBase, TestCase):
         with self.assertRaises(DeserializationError):
             for obj in serializers.deserialize("jsonl", """[{"pk":1}"""):
                 pass
+
+    def test_unicode_line_separators(self):
+        """
+        Unicode line separators (U+0085, U+2028, U+2029) are valid inside
+        JSON strings and should not be treated as record boundaries.
+        """
+        for separator in ("\u0085", "\u2028", "\u2029"):
+            name = f"Jane{separator}Doe"
+            data = serializers.serialize("jsonl", [Category(pk=1, name=name)])
+            for value in (data, data.encode()):
+                with self.subTest(separator=repr(separator), input_type=type(value)):
+                    objects = list(serializers.deserialize("jsonl", value))
+                    self.assertEqual(len(objects), 1)
+                    self.assertEqual(objects[0].object.name, name)
+
+    def test_crlf_line_endings(self):
+        """
+        CRLF line endings should be accepted as JSONL record separators.
+        """
+        data = (
+            '{"pk": 1, "model": "serializers.category", '
+            '"fields": {"name": "Reference"}}\r\n'
+            '{"pk": 2, "model": "serializers.category", '
+            '"fields": {"name": "Non-fiction"}}\r\n'
+        )
+        objects = list(serializers.deserialize("jsonl", data))
+        self.assertEqual(len(objects), 2)
 
     def test_helpful_error_message_invalid_pk(self):
         """
@@ -269,3 +297,22 @@ class JsonSerializerTransactionTestCase(
         }""",
     ]
     fwd_ref_str = "\n".join([s.replace("\n", "") for s in fwd_ref_str])
+
+
+class JsonlDeserializerTests(TestCase):
+    def test_subclass_can_override_get_lines(self):
+        collected = []
+
+        class CustomDeserializer(JsonlDeserializer):
+            @staticmethod
+            def _get_lines(stream):
+                for obj in JsonlDeserializer._get_lines(stream):
+                    collected.append(obj)
+                    yield obj
+
+        data = (
+            '{"pk": 1, "model": "serializers.author", "fields": {"name": "Jane"}}\n'
+            '{"pk": 2, "model": "serializers.author", "fields": {"name": "Joe"}}\n'
+        )
+        list(CustomDeserializer(data))
+        self.assertEqual(len(collected), 2)

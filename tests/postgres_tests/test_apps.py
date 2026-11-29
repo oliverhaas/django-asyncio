@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from decimal import Decimal
 
@@ -14,7 +15,7 @@ try:
         DecimalRangeField,
         IntegerRangeField,
     )
-    from django.contrib.postgres.signals import get_hstore_oids
+    from django.contrib.postgres.signals import get_citext_oids, get_hstore_oids
     from django.db.backends.postgresql.psycopg_any import (
         DateRange,
         DateTimeRange,
@@ -50,6 +51,25 @@ class PostgresConfigTests(TestCase):
         self.assertNotIn(
             register_type_handlers, connection_created._live_receivers(None)[0]
         )
+
+    @unittest.skipUnless(connection.features.supports_async, "psycopg 3 only")
+    def test_register_type_handlers_on_an_open_async_connection(self):
+        get_hstore_oids(connection.alias)
+        get_citext_oids(connection.alias)
+
+        async def body():
+            try:
+                await connection.aensure_connection()
+                with modify_settings(
+                    INSTALLED_APPS={"append": "django.contrib.postgres"}
+                ):
+                    async with await connection.acursor() as cursor:
+                        await cursor.execute("SELECT 'a=>1'::hstore")
+                        return await cursor.fetchone()
+            finally:
+                await connection.aclose()
+
+        self.assertEqual(asyncio.run(body()), ({"a": "1"},))
 
     def test_register_serializer_for_migrations(self):
         tests = (

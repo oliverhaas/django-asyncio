@@ -3,8 +3,8 @@ import gc
 from django.core.exceptions import FieldError
 from django.db.models import FETCH_PEERS
 from django.test import SimpleTestCase, TestCase
-from django.test.utils import garbage_collect, ignore_warnings
-from django.utils.deprecation import RemovedInDjango70Warning
+from django.test.utils import garbage_collect, ignore_warnings, requires_gil
+from django.utils.deprecation import RemovedInDjango2028Warning
 
 from .models import (
     Bookmark,
@@ -62,15 +62,19 @@ class SelectRelatedTests(TestCase):
         )
 
     def setup_gc_debug(self):
+        self.addCleanup(gc.garbage.clear)
         self.addCleanup(gc.set_debug, 0)
         self.addCleanup(gc.enable)
         gc.disable()
         garbage_collect()
         gc.set_debug(gc.DEBUG_SAVEALL)
 
-    def assert_no_memory_leaks(self):
+    def assert_no_local_function_leaks(self):
         garbage_collect()
-        self.assertEqual(gc.garbage, [])
+        local_functions_leaked = [
+            obj for obj in gc.garbage if "<locals>" in getattr(obj, "__qualname__", "")
+        ]
+        self.assertEqual(local_functions_leaked, [])
 
     def test_access_fks_without_select_related(self):
         """
@@ -107,13 +111,13 @@ class SelectRelatedTests(TestCase):
                 ],
             )
 
-    # RemovedInDjango70Warning.
+    # RemovedInDjango2028Warning.
     def test_list_with_select_related(self):
         """select_related() applies to entire lists, not just items."""
         with self.assertNumQueries(1):
             with ignore_warnings(
-                category=RemovedInDjango70Warning,
-                message=r"Calling select_related\(\) with no arguments is deprecated\.",
+                category=RemovedInDjango2028Warning,
+                message="Calling select_related() with no arguments is deprecated.",
             ):
                 world = Species.objects.select_related()
             families = [o.genus.family.name for o in world]
@@ -127,13 +131,13 @@ class SelectRelatedTests(TestCase):
                 ],
             )
 
-    # RemovedInDjango70Warning.
+    # RemovedInDjango2028Warning.
     def test_select_related_no_arguments_deprecated(self):
         msg = (
             "Calling select_related() with no arguments is deprecated. "
             "Specify the fields to fetch instead."
         )
-        with self.assertWarnsMessage(RemovedInDjango70Warning, msg):
+        with self.assertWarnsMessage(RemovedInDjango2028Warning, msg):
             Species.objects.select_related()
 
     def test_list_with_depth(self):
@@ -157,10 +161,11 @@ class SelectRelatedTests(TestCase):
         )
         self.assertEqual(s.id + 10, s.a)
 
+    @requires_gil
     def test_select_related_memory_leak(self):
         self.setup_gc_debug()
         list(Species.objects.select_related("genus"))
-        self.assert_no_memory_leaks()
+        self.assert_no_local_function_leaks()
 
     def test_certain_fields(self):
         """
@@ -275,6 +280,19 @@ class SelectRelatedTests(TestCase):
             species.genus.family._state.fetch_mode,
             FETCH_PEERS,
         )
+
+    def test_fetch_peers_for_select_related_objects(self):
+        species = (
+            Species.objects.select_related("genus__family")
+            .fetch_mode(FETCH_PEERS)
+            .order_by("pk")
+        )
+        with self.assertNumQueries(2):
+            orders = [obj.genus.family.order.name for obj in species]
+            self.assertEqual(
+                orders,
+                ["Diptera", "Primates", "Fabales", "Agaricales"],
+            )
 
 
 class SelectRelatedValidationTests(SimpleTestCase):

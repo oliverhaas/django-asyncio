@@ -7,13 +7,15 @@ async request hot path without any sync_to_async hop.
 """
 
 from django.conf import settings
+from django.contrib.sessions.backends.base import SessionBase
 from django.http import HttpResponse
 from django.middleware.csrf import (
+    CSRF_SESSION_KEY,
     REASON_CSRF_TOKEN_MISSING,
     REASON_NO_CSRF_COOKIE,
     CsrfViewMiddleware,
 )
-from django.test import AsyncRequestFactory, SimpleTestCase
+from django.test import AsyncRequestFactory, SimpleTestCase, override_settings
 
 from .tests import MASKED_TEST_SECRET1, MASKED_TEST_SECRET2, TEST_SECRET
 from .views import post_form_view
@@ -21,6 +23,14 @@ from .views import post_form_view
 
 async def _async_ok(request):
     return HttpResponse("OK")
+
+
+class AsyncOnlySessionStore(SessionBase):
+    def load(self):
+        raise AssertionError("The session was loaded synchronously.")
+
+    async def aload(self):
+        return {CSRF_SESSION_KEY: TEST_SECRET}
 
 
 class CsrfAsyncMiddlewareTests(SimpleTestCase):
@@ -133,3 +143,12 @@ class CsrfAsyncMiddlewareTests(SimpleTestCase):
         self.assertEqual(response.cookies[settings.CSRF_COOKIE_NAME].value, TEST_SECRET)
         # Flag was reset so a second middleware instance would not rewrite.
         self.assertFalse(request.META["CSRF_COOKIE_NEEDS_UPDATE"])
+
+    @override_settings(CSRF_USE_SESSIONS=True)
+    async def test_async_post_with_session_secret_loads_session_async(self):
+        request = self.factory.post("/", headers={"x-csrftoken": MASKED_TEST_SECRET2})
+        request.session = AsyncOnlySessionStore("a" * 32)
+        mw = CsrfViewMiddleware(_async_ok)
+        response = await mw(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(await mw.aprocess_view(request, post_form_view, (), {}))

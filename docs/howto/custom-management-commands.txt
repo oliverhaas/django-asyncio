@@ -1,6 +1,6 @@
-==============================================
-How to create custom ``django-admin`` commands
-==============================================
+============================================
+How to create custom ``django`` CLI commands
+============================================
 
 .. module:: django.core.management
 
@@ -221,6 +221,13 @@ All attributes can be set in your derived class and can be used in
     A boolean; if ``True``, the command prints a warning if the set of
     migrations on disk don't match the migrations in the database. A warning
     doesn't prevent the command from executing. Default value is ``False``.
+
+.. attribute:: BaseCommand.requires_settings
+
+    .. versionadded:: 6.2
+
+    A boolean; if ``False``, any :exc:`ImportError` from a missing settings
+    module is suppressed. Default value is ``True``.
 
 .. attribute:: BaseCommand.requires_system_checks
 

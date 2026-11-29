@@ -147,6 +147,15 @@ class ContentTypesTests(TestCase):
         self.assertEqual(ct.model, "modelcreatedonthefly")
         self.assertEqual(str(ct), "contenttypes_tests | modelcreatedonthefly")
 
+    @isolate_apps("contenttypes_tests")
+    async def test_aget_for_model_create_contenttype(self):
+        class ModelCreatedOnTheFly(models.Model):
+            name = models.CharField()
+
+        ct = await ContentType.objects.aget_for_model(ModelCreatedOnTheFly)
+        self.assertEqual(ct.model, "modelcreatedonthefly")
+        self.assertEqual(await ContentType.objects.aget_for_id(ct.pk), ct)
+
     def test_get_for_concrete_model(self):
         """
         Make sure the `for_concrete_model` kwarg correctly works

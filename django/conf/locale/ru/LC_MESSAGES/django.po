@@ -19,16 +19,16 @@
 # Panasoft, 2021
 # Вася Аникин <anikin.vasya@gmail.com>, 2017
 # SeryiMysh <vital@dorokhin.kz>, 2020
-# Алексей Борискин <sun.void@gmail.com>, 2013-2017,2019-2020,2022-2025
+# Алексей Борискин <sun.void@gmail.com>, 2013-2017,2019-2020,2022-2026
 # Bobsans <mr.bobsans@gmail.com>, 2016,2018
 msgid ""
 msgstr ""
 "Project-Id-Version: django\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2025-03-19 11:30-0500\n"
-"PO-Revision-Date: 2025-09-17 06:49+0000\n"
+"POT-Creation-Date: 2026-07-22 16:14-0400\n"
+"PO-Revision-Date: 2026-11-18 06:49+0000\n"
 "Last-Translator: Алексей Борискин <sun.void@gmail.com>, "
-"2013-2017,2019-2020,2022-2025\n"
+"2013-2017,2019-2020,2022-2026\n"
 "Language-Team: Russian (http://app.transifex.com/django/django/language/"
 "ru/)\n"
 "MIME-Version: 1.0\n"
@@ -161,6 +161,9 @@ msgstr "Хорватский"
 
 msgid "Upper Sorbian"
 msgstr "Верхнелужицкий"
+
+msgid "Haitian Creole"
+msgstr "Гаитянский креольский язык"
 
 msgid "Hungarian"
 msgstr "Венгерский"
@@ -525,6 +528,9 @@ msgstr ""
 msgid "Constraint “%(name)s” is violated."
 msgstr "Нарушено ограничение \"%(name)s\"."
 
+msgid "- Select an option -"
+msgstr "- Выберите вариант -"
+
 #, python-format
 msgid "Value %(value)r is not a valid choice."
 msgstr "Значения %(value)r нет среди допустимых вариантов."
@@ -710,6 +716,10 @@ msgid "Raw binary data"
 msgstr "Необработанные двоичные данные"
 
 #, python-format
+msgid "“%(value)s” is not a valid binary value."
+msgstr "%(value)sне является корректным бинарным значением."
+
+#, python-format
 msgid "“%(value)s” is not a valid UUID."
 msgstr "Значение “%(value)s” не является верным UUID-ом."
 
@@ -752,8 +762,8 @@ msgid "Many-to-many relationship"
 msgstr "Связь \"многие ко многим\""
 
 #. Translators: If found as last label character, these punctuation
-#. characters will prevent the default label_suffix to be appended to the
-#. label
+#. characters will prevent the default label_suffix to be appended to
+#. the label
 msgid ":?.!"
 msgstr ":?.!"
 
@@ -929,6 +939,28 @@ msgstr "Да"
 
 msgid "No"
 msgstr "Нет"
+
+#. Translators: %s is the name of a model, e.g. "No City matches the
+#. given query."
+#, python-format
+msgid "No %s matches the given query."
+msgstr "Не нашлось %s, подходящих под запрос."
+
+msgctxt "Task"
+msgid "Ready"
+msgstr "Готово к работе"
+
+msgctxt "Task"
+msgid "Running"
+msgstr "Работает"
+
+msgctxt "Task"
+msgid "Failed"
+msgstr "Упало"
+
+msgctxt "Task"
+msgid "Successful"
+msgstr "Успешно"
 
 #. Translators: Please do not add spaces around commas.
 msgid "yes,no,maybe"

@@ -12,8 +12,10 @@
 # Masashi SHIBATA <contact@c-bata.link>, 2017
 # Nikita K <hiyori.amatsuki@gmail.com>, 2019
 # Shinichi Katsumata <shinichi.katsumata@gmail.com>, 2019
-# Shinya Okano <tokibito@gmail.com>, 2012-2019,2021,2023-2025
+# Shinya Okano (tokibito) <tokibito@gmail.com>, 2012-2019,2021,2023-2025
+# Shinya Okano (tokibito) <tokibito@gmail.com>, 2026
 # TANIGUCHI Taichi, 2022
+# TAKAHASHI Shuuji <shuuji3@gmail.com>, 2026
 # Takuro Onoue <kusanaginoturugi@gmail.com>, 2020
 # Takuya N <takninnovationresearch@gmail.com>, 2020
 # Tetsuya Morimoto <tetsuya.morimoto@gmail.com>, 2011
@@ -21,10 +23,9 @@ msgid ""
 msgstr ""
 "Project-Id-Version: django\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2024-05-22 11:46-0300\n"
-"PO-Revision-Date: 2025-03-19 11:30-0500\n"
-"Last-Translator: Shinya Okano <tokibito@gmail.com>, "
-"2012-2019,2021,2023-2025\n"
+"POT-Creation-Date: 2026-07-22 16:14-0400\n"
+"PO-Revision-Date: 2026-11-18 06:49+0000\n"
+"Last-Translator: Shinya Okano (tokibito) <tokibito@gmail.com>, 2026\n"
 "Language-Team: Japanese (http://app.transifex.com/django/django/language/"
 "ja/)\n"
 "MIME-Version: 1.0\n"
@@ -155,6 +156,9 @@ msgstr "クロアチア語"
 
 msgid "Upper Sorbian"
 msgstr "高地ソルブ語"
+
+msgid "Haitian Creole"
+msgstr "ハイチ・クレオール語"
 
 msgid "Hungarian"
 msgstr "ハンガリー語"
@@ -490,6 +494,9 @@ msgstr "この %(field_labels)s を持った %(model_name)s が既に存在し�
 msgid "Constraint “%(name)s” is violated."
 msgstr "制約 “%(name)s” に違反しています。"
 
+msgid "- Select an option -"
+msgstr "- オプションを選択 -"
+
 #, python-format
 msgid "Value %(value)r is not a valid choice."
 msgstr "%(value)r は有効な選択肢ではありません。"
@@ -670,6 +677,10 @@ msgid "Raw binary data"
 msgstr "生のバイナリデータ"
 
 #, python-format
+msgid "“%(value)s” is not a valid binary value."
+msgstr "\"%(value)s\"は無効なバイナリ値です。"
+
+#, python-format
 msgid "“%(value)s” is not a valid UUID."
 msgstr "“%(value)s” は有効なUUIDではありません。"
 
@@ -712,8 +723,8 @@ msgid "Many-to-many relationship"
 msgstr "多対多の関連"
 
 #. Translators: If found as last label character, these punctuation
-#. characters will prevent the default label_suffix to be appended to the
-#. label
+#. characters will prevent the default label_suffix to be appended to
+#. the label
 msgid ":?.!"
 msgstr ":?.!"
 
@@ -874,6 +885,28 @@ msgstr "はい"
 
 msgid "No"
 msgstr "いいえ"
+
+#. Translators: %s is the name of a model, e.g. "No City matches the
+#. given query."
+#, python-format
+msgid "No %s matches the given query."
+msgstr "クエリに一致する%sは見つかりませんでした。"
+
+msgctxt "Task"
+msgid "Ready"
+msgstr "実行待ち"
+
+msgctxt "Task"
+msgid "Running"
+msgstr "実行中"
+
+msgctxt "Task"
+msgid "Failed"
+msgstr "失敗"
+
+msgctxt "Task"
+msgid "Successful"
+msgstr "完了"
 
 #. Translators: Please do not add spaces around commas.
 msgid "yes,no,maybe"

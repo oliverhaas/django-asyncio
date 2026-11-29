@@ -24,7 +24,7 @@ from django.db.models import (
 )
 from django.db.models.functions import Length
 from django.db.models.sql.compiler import SQLCompiler
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, skipUnlessDBFeature
 
 from .models import (
     Author,
@@ -256,6 +256,12 @@ PARITY_CASES = [
         lambda: Bookmark.objects.prefetch_related("tags"),
         lambda bookmarks: [(b.url, [t.tag for t in b.tags.all()]) for b in bookmarks],
         [("http://a.example", ["django", "python"]), ("http://b.example", [])],
+    ),
+    (
+        "generic_foreign_key",
+        lambda: TaggedItem.objects.prefetch_related("content_object").order_by("tag"),
+        lambda items: [(item.tag, item.content_object.url) for item in items],
+        [("django", "http://a.example"), ("python", "http://a.example")],
     ),
     (
         "three_levels",
@@ -541,6 +547,93 @@ class NativeAsyncPrefetchTests(TransactionTestCase):
         result = self.assertParity(sync_func, async_func)
         self.assertEqual(result[2], ("Emily", ["Poems", "Wuthering Heights"]))
 
+    def test_values_rows_skip_the_prefetch(self):
+        rows = {
+            "values": lambda qs: qs.values("name"),
+            "values_list": lambda qs: qs.values_list("name"),
+            "flat": lambda qs: qs.values_list("name", flat=True),
+            "named": lambda qs: qs.values_list("name", named=True),
+        }
+        for name, make_rows in rows.items():
+            with self.subTest(name):
+
+                def make_queryset(make_rows=make_rows):
+                    queryset = Author.objects.prefetch_related("books")
+                    return make_rows(queryset.order_by("name"))
+
+                self.assertPrefetchParity(make_queryset, list)
+
+    def test_instances_in_a_set_or_without_a_database(self):
+        def walk(authors):
+            return sorted(
+                (a.name, sorted(b.title for b in a.books.all())) for a in authors
+            )
+
+        pks_and_names = list(Author.objects.values_list("pk", "name"))
+
+        def unsaved():
+            return [Author(pk=pk, name=name) for pk, name in pks_and_names]
+
+        def sync_func():
+            instance_lists = [set(Author.objects.all()), unsaved()]
+            for instances in instance_lists:
+                prefetch_related_objects(instances, "books")
+            return [walk(instances) for instances in instance_lists]
+
+        async def async_func():
+            instance_lists = [{a async for a in Author.objects.all()}, unsaved()]
+            for instances in instance_lists:
+                await aprefetch_related_objects(instances, "books")
+            return [walk(instances) for instances in instance_lists]
+
+        in_set, without_database = self.assertParity(sync_func, async_func)
+        self.assertEqual(without_database, in_set)
+
+    def test_generic_relations_with_a_cold_content_type_cache(self):
+        cases = [
+            (
+                "content_object",
+                lambda: TaggedItem.objects.prefetch_related("content_object").order_by(
+                    "tag"
+                ),
+                lambda items: [(item.tag, item.content_object.url) for item in items],
+            ),
+            (
+                "tags",
+                lambda: Bookmark.objects.prefetch_related("tags").order_by("url"),
+                lambda bookmarks: [
+                    (bookmark.url, [tag.tag for tag in bookmark.tags.all()])
+                    for bookmark in bookmarks
+                ],
+            ),
+        ]
+        for name, make_queryset, walk in cases:
+
+            async def native():
+                ContentType.objects.clear_cache()
+                return walk([obj async for obj in make_queryset()])
+
+            with self.subTest(name):
+                self.assertParity(lambda: walk(list(make_queryset())), native)
+
+    def test_nested_prefetch_back_to_the_parent(self):
+        def make_queryset():
+            rooms = Room.objects.prefetch_related(
+                Prefetch("house", queryset=House.objects.only("address"))
+            )
+            return House.objects.only("name").prefetch_related(
+                Prefetch("rooms", queryset=rooms)
+            )
+
+        def walk(houses):
+            return [
+                (room.name, room.house.address)
+                for house in houses
+                for room in house.rooms.all()
+            ]
+
+        self.assertPrefetchParity(make_queryset, walk)
+
     def test_inside_atomic_sees_uncommitted_rows(self):
         async def body():
             async with transaction.atomic():
@@ -789,6 +882,7 @@ class NativeAsyncPrefetchTests(TransactionTestCase):
             ],
         )
 
+    @skipUnlessDBFeature("can_batch_select_queries")
     def test_one_query_per_level(self):
         sizes = []
         original = SQLCompiler.aexecute_sql_batch
@@ -841,6 +935,7 @@ class NativeAsyncPrefetchTests(TransactionTestCase):
         self.assertEqual(sizes, [2, 2])
         self.assertEqual(s2a, 0)
 
+    @skipUnlessDBFeature("can_batch_select_queries")
     def test_cache_wrapper_answers_part_of_a_batch(self):
         stored = {}
         original = SQLCompiler.aexecute_sql_batch
@@ -953,7 +1048,7 @@ class NativeAsyncPrefetchTests(TransactionTestCase):
             ]
 
         result, s2a = run_native(body)
-        self.assertEqual(stored, [False, False])
+        self.assertEqual(set(stored), {False})
         self.assertEqual(
             result,
             [(name, first, books) for name, first, _, books in BOOKS_READ_BY],

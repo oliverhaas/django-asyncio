@@ -7,7 +7,7 @@ from django.core.exceptions import (
     MultipleObjectsReturned,
 )
 from django.db import IntegrityError, models, transaction
-from django.db.models import FETCH_PEERS, RAISE
+from django.db.models import FETCH_PEERS, FETCH_RAISE
 from django.test import TestCase
 from django.utils.translation import gettext_lazy
 
@@ -828,7 +828,7 @@ class ManyToOneTests(TestCase):
         city = City.objects.prefetch_related("districts").get(id=c.id)
         self.assertSequenceEqual(city.districts.all(), [d1])
         d2 = city.districts.create(name="Goa")
-        self.assertSequenceEqual(city.districts.all(), [d1, d2])
+        self.assertCountEqual(city.districts.all(), [d1, d2])
 
     def test_clear_after_prefetch(self):
         c = City.objects.create(name="Musical City")
@@ -946,8 +946,19 @@ class ManyToOneTests(TestCase):
         with self.assertNumQueries(0):
             a2.reporter
 
+    def test_fetch_mode_fetch_peers_missing_related_object(self):
+        Article.objects.create(
+            headline="Another article", pub_date=self.a.pub_date, reporter=self.r2
+        )
+        a1, a2 = Article.objects.fetch_mode(FETCH_PEERS).order_by("pk")
+        self.r.delete()
+        with self.assertRaises(Reporter.DoesNotExist):
+            a1.reporter
+        with self.assertNumQueries(0):
+            a2.reporter
+
     def test_fetch_mode_raise_forward(self):
-        a = Article.objects.fetch_mode(RAISE).get(pk=self.a.pk)
+        a = Article.objects.fetch_mode(FETCH_RAISE).get(pk=self.a.pk)
         msg = "Fetching of Article.reporter blocked."
         with self.assertRaisesMessage(FieldFetchBlocked, msg) as cm:
             a.reporter

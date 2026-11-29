@@ -78,4 +78,7 @@ class FlatpageFallbackMiddleware:
                 return HttpResponsePermanentRedirect("%s/" % request.path)
             else:
                 raise Http404
+        # The template context reads request.user, which loads synchronously.
+        if hasattr(request, "auser"):
+            request.user = await request.auser()
         return render_flatpage(request, f)

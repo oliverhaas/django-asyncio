@@ -19,12 +19,14 @@ from django.contrib.contenttypes.models import ContentType
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import migrations
+from django.db.utils import IntegrityError
 from django.test import TestCase, override_settings
 from django.test.testcases import TransactionTestCase
 from django.utils.translation import gettext_lazy as _
 
 from .models import (
     CustomUser,
+    CustomUserNoNaturalKey,
     CustomUserNonUniqueUsername,
     CustomUserWithFK,
     CustomUserWithM2M,
@@ -469,6 +471,66 @@ class CreatesuperuserManagementCommandTestCase(TestCase):
 
         users = CustomUserNonUniqueUsername.objects.filter(username="joe")
         self.assertEqual(users.count(), 2)
+
+    @override_settings(AUTH_USER_MODEL="auth_tests.CustomUserNoNaturalKey")
+    def test_swappable_user_no_natural_key_non_interactive(self):
+        new_io = StringIO()
+        call_command(
+            "createsuperuser",
+            interactive=False,
+            email="joe@somewhere.org",
+            stdout=new_io,
+        )
+        command_output = new_io.getvalue().strip()
+        self.assertEqual(command_output, "Superuser created successfully.")
+
+        user = CustomUserNoNaturalKey._default_manager.get(email="joe@somewhere.org")
+        self.assertIsNotNone(user)
+
+    @override_settings(AUTH_USER_MODEL="auth_tests.CustomUserNoNaturalKey")
+    def test_swappable_user_no_natural_key_interactive(self):
+        @mock_inputs(
+            {
+                "Email: ": "joe@somewhere.org",
+                "password": "nopasswd",
+            }
+        )
+        def createsuperuser():
+            new_io = StringIO()
+            call_command(
+                "createsuperuser",
+                interactive=True,
+                stdout=new_io,
+                stdin=MockTTY(),
+            )
+            command_output = new_io.getvalue().strip()
+            self.assertEqual(command_output, "Superuser created successfully.")
+
+        createsuperuser()
+        user = CustomUserNoNaturalKey._default_manager.get(email="joe@somewhere.org")
+        self.assertIsNotNone(user)
+
+    @override_settings(AUTH_USER_MODEL="auth_tests.CustomUserNoNaturalKey")
+    def test_swappable_user_no_natural_key_duplicate_allowed(self):
+        """Without get_by_natural_key,
+        duplicate username validation is skipped."""
+        new_io = StringIO()
+        call_command(
+            "createsuperuser",
+            interactive=False,
+            email="joe@somewhere.org",
+            stdout=new_io,
+        )
+        # Creating a second user with the same email won't be caught by
+        # _validate_username since there's no get_by_natural_key; it will
+        # fail at the database level instead due to the unique constraint.
+        with self.assertRaises(IntegrityError):
+            call_command(
+                "createsuperuser",
+                interactive=False,
+                email="joe@somewhere.org",
+                stdout=new_io,
+            )
 
     def test_skip_if_not_in_TTY(self):
         """
@@ -1552,11 +1614,13 @@ class PermissionRenameOperationsTests(TransactionTestCase):
         self.stdout = StringIO()
         self.addCleanup(self.stdout.close)
 
-    def test_permission_rename(self):
+    def test_permission_rename_chain(self):
         # Create initial content type and permissions for OldModel.
         call_command("migrate", "auth_tests", "0001", verbosity=0)
-        # Apply the migration that renames OldModel to NewModel.
-        call_command("migrate", "auth_tests", "0002", verbosity=0)
+        content_type = ContentType.objects.get(app_label="auth_tests", model="oldmodel")
+        # Rename OldModel to NewModel in 0002, then NewModel to
+        # IntermediateModel to AnotherModel within 0003.
+        call_command("migrate", "auth_tests", "0003", verbosity=0)
 
         actions = ContentType._meta.default_permissions
 
@@ -1564,11 +1628,21 @@ class PermissionRenameOperationsTests(TransactionTestCase):
             self.assertFalse(
                 Permission.objects.filter(codename=f"{action}_oldmodel").exists()
             )
-            self.assertTrue(
+            self.assertFalse(
                 Permission.objects.filter(codename=f"{action}_newmodel").exists()
             )
+            self.assertFalse(
+                Permission.objects.filter(
+                    codename=f"{action}_intermediatemodel"
+                ).exists()
+            )
+            self.assertTrue(
+                Permission.objects.filter(
+                    content_type=content_type, codename=f"{action}_anothermodel"
+                ).exists()
+            )
 
-        # Unapply that migration, renaming NewModel back to OldModel.
+        # Unapply migrations back to 0001.
         call_command(
             "migrate",
             "auth_tests",
@@ -1580,10 +1654,20 @@ class PermissionRenameOperationsTests(TransactionTestCase):
 
         for action in actions:
             self.assertTrue(
-                Permission.objects.filter(codename=f"{action}_oldmodel").exists()
+                Permission.objects.filter(
+                    content_type=content_type, codename=f"{action}_oldmodel"
+                ).exists()
             )
             self.assertFalse(
                 Permission.objects.filter(codename=f"{action}_newmodel").exists()
+            )
+            self.assertFalse(
+                Permission.objects.filter(
+                    codename=f"{action}_intermediatemodel"
+                ).exists()
+            )
+            self.assertFalse(
+                Permission.objects.filter(codename=f"{action}_anothermodel").exists()
             )
 
         call_command(
@@ -1593,6 +1677,55 @@ class PermissionRenameOperationsTests(TransactionTestCase):
             database="default",
             interactive=False,
             verbosity=0,
+        )
+
+    def test_permission_rename_duplicate_codename_across_content_types(self):
+        # Create initial content type and permissions for OldModel.
+        call_command("migrate", "auth_tests", "0001", verbosity=0)
+        other_ct = ContentType.objects.create(
+            app_label="auth_tests", model="othermodel"
+        )
+        Permission.objects.create(
+            name="Can add oldmodel", codename="add_oldmodel", content_type=other_ct
+        )
+        # Apply migrations that rename OldModel to NewModel to AnotherModel.
+        call_command("migrate", "auth_tests", "0003", verbosity=0)
+
+        # Nothing about "othermodel"'s add_oldmodel permission has changed.
+        self.assertEqual(
+            Permission.objects.get(
+                content_type=other_ct, codename="add_oldmodel"
+            ).content_type.model,
+            "othermodel",
+        )
+        # The rename took effect.
+        self.assertEqual(
+            Permission.objects.get(codename="add_anothermodel").content_type.model,
+            "anothermodel",
+        )
+
+        call_command(
+            "migrate",
+            "auth_tests",
+            "zero",
+            database="default",
+            interactive=False,
+            verbosity=0,
+        )
+
+    def test_permission_rename_chain_to_zero_uninterrupted(self):
+        call_command("migrate", "auth_tests", "0003", verbosity=0)
+        call_command(
+            "migrate",
+            "auth_tests",
+            "zero",
+            database="default",
+            interactive=False,
+            verbosity=0,
+        )
+
+        self.assertEqual(
+            Permission.objects.get(codename="add_oldmodel").name, "Can add OldModel"
         )
 
     @mock.patch(

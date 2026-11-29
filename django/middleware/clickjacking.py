@@ -37,13 +37,13 @@ class XFrameOptionsMiddleware:
         if iscoroutinefunction(self):
             return self.__acall__(request)
         response = self.get_response(request)
-        return self._set_xframe_options(request, response)
+        return self.process_response(request, response)
 
     async def __acall__(self, request):
         response = await self.get_response(request)
-        return self._set_xframe_options(request, response)
+        return self.process_response(request, response)
 
-    def _set_xframe_options(self, request, response):
+    def process_response(self, request, response):
         # Don't set it if it's already in the response.
         if response.get("X-Frame-Options") is not None:
             return response

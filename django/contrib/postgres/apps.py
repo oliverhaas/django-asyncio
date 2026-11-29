@@ -18,7 +18,7 @@ from .lookups import (
     Unaccent,
 )
 from .serializers import RangeSerializer
-from .signals import register_type_handlers
+from .signals import aregister_type_handlers, register_type_handlers
 
 
 def uninstall_if_needed(setting, value, enter, **kwargs):
@@ -32,6 +32,7 @@ def uninstall_if_needed(setting, value, enter, **kwargs):
         and "django.contrib.postgres" not in set(value)
     ):
         connection_created.disconnect(register_type_handlers)
+        connection_created.disconnect(aregister_type_handlers)
         CharField._unregister_lookup(Unaccent)
         TextField._unregister_lookup(Unaccent)
         CharField._unregister_lookup(SearchLookup)
@@ -72,9 +73,10 @@ class PostgresConfig(AppConfig):
                         "hstore": "django.contrib.postgres.fields.HStoreField",
                     }
                 )
-                if conn.connection is not None:
+                if conn.connection is not None or conn.async_connection is not None:
                     register_type_handlers(conn)
-        connection_created.connect(register_type_handlers)
+        connection_created.connect(register_type_handlers, run_async=False)
+        connection_created.connect(aregister_type_handlers, run_sync=False)
         CharField.register_lookup(Unaccent)
         TextField.register_lookup(Unaccent)
         CharField.register_lookup(SearchLookup)

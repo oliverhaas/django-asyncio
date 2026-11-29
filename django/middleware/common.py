@@ -44,17 +44,11 @@ class CommonMiddleware:
     def __call__(self, request):
         if iscoroutinefunction(self):
             return self.__acall__(request)
-        short_circuit = self.process_request(request)
-        if short_circuit is not None:
-            return short_circuit
-        response = self.get_response(request)
+        response = self.process_request(request) or self.get_response(request)
         return self.process_response(request, response)
 
     async def __acall__(self, request):
-        short_circuit = self.process_request(request)
-        if short_circuit is not None:
-            return short_circuit
-        response = await self.get_response(request)
+        response = self.process_request(request) or await self.get_response(request)
         return self.process_response(request, response)
 
     def process_request(self, request):
@@ -104,12 +98,18 @@ class CommonMiddleware:
         Return the full path of the request with a trailing slash appended.
 
         Raise a RuntimeError if settings.DEBUG is True and request.method is
-        DELETE, POST, PUT, or PATCH.
+        DELETE, POST, PUT, PATCH, or QUERY.
         """
         new_path = request.get_full_path(force_append_slash=True)
         # Prevent construction of scheme relative urls.
         new_path = escape_leading_slashes(new_path)
-        if settings.DEBUG and request.method in ("DELETE", "POST", "PUT", "PATCH"):
+        if settings.DEBUG and request.method in (
+            "DELETE",
+            "POST",
+            "PUT",
+            "PATCH",
+            "QUERY",
+        ):
             raise RuntimeError(
                 "You called this URL via %(method)s, but the URL doesn't end "
                 "in a slash and you have APPEND_SLASH set. Django can't "
@@ -199,7 +199,7 @@ class BrokenLinkEmailsMiddleware:
             )
 
     def send_mail(self, subject, message, *args, **kwargs):
-        # RemovedInDjango70Warning.
+        # RemovedInDjango2028Warning.
         if not mailers._is_configured:
             mail_managers(subject, message, *args, fail_silently=True, **kwargs)
             return

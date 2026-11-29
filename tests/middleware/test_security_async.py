@@ -1,6 +1,11 @@
 from django.http import HttpResponse
 from django.middleware.security import SecurityMiddleware
-from django.test import AsyncRequestFactory, SimpleTestCase, override_settings
+from django.test import (
+    AsyncRequestFactory,
+    RequestFactory,
+    SimpleTestCase,
+    override_settings,
+)
 
 
 async def get_response_empty(request):
@@ -74,3 +79,27 @@ class SecurityMiddlewareAsyncTests(SimpleTestCase):
         request = self.async_request_factory.get("/")
         response = await SecurityMiddleware(get_response_empty)(request)
         self.assertEqual(response.headers["Referrer-Policy"], "strict-origin")
+
+    @override_settings(
+        SECURE_SSL_REDIRECT=True,
+        SECURE_CONTENT_TYPE_NOSNIFF=True,
+        SECURE_REFERRER_POLICY="same-origin",
+    )
+    async def test_ssl_redirect_carries_security_headers(self):
+        request = self.async_request_factory.get("/some/url")
+        response = await SecurityMiddleware(get_response_empty)(request)
+        self.assertEqual(response.status_code, 301)
+        self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(response.headers["Referrer-Policy"], "same-origin")
+
+    @override_settings(
+        SECURE_SSL_REDIRECT=True,
+        SECURE_CONTENT_TYPE_NOSNIFF=True,
+        SECURE_REFERRER_POLICY="same-origin",
+    )
+    def test_ssl_redirect_carries_security_headers_sync(self):
+        request = RequestFactory().get("/some/url")
+        response = SecurityMiddleware(lambda request: HttpResponse())(request)
+        self.assertEqual(response.status_code, 301)
+        self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(response.headers["Referrer-Policy"], "same-origin")

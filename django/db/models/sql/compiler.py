@@ -2,7 +2,7 @@ import collections
 import json
 import re
 import warnings
-from functools import partial
+from functools import cached_property, partial
 from itertools import chain
 
 from django.core.exceptions import EmptyResultSet, FieldError, FullResultSet
@@ -24,10 +24,10 @@ from django.db.models.sql.constants import (
 )
 from django.db.models.sql.query import Query, get_order_dir
 from django.db.transaction import TransactionManagementError
-from django.utils.deprecation import RemovedInDjango70Warning, django_file_prefixes
-from django.utils.functional import cached_property
+from django.utils.deprecation import RemovedInDjango2028Warning
 from django.utils.hashable import make_hashable
 from django.utils.regex_helper import _lazy_re_compile
+from django.utils.warnings import django_file_prefixes
 
 
 class PositionRef(Ref):
@@ -356,11 +356,30 @@ class SQLCompiler:
         # Avoid computing `selected_exprs` if there is no `ordering` as it's
         # relatively expensive.
         if ordering and (select := self.select):
+            distinct_fields = self.query.distinct_fields
+            annotation_select = self.query.annotation_select
+            # An expression can be selected at more than one position, e.g.
+            # when two lookup paths resolve to the same column. get_distinct()
+            # refers to such selections by expression and PostgreSQL binds an
+            # expression reference to the first position it is selected at, so
+            # ordering must refer to that position as well for the prefixes of
+            # both clauses to match. Raw selections are excluded as equal SQL
+            # is not necessarily interchangeable, e.g. a volatile function
+            # selected twice.
+            first_positions = {}
             for ordinal, (expr, _, alias) in enumerate(select, start=1):
                 pos_expr = PositionRef(ordinal, alias, expr)
+                if distinct_fields and not isinstance(expr, RawSQL):
+                    first_pos_expr = first_positions.setdefault(expr, pos_expr)
+                else:
+                    first_pos_expr = pos_expr
                 if alias:
-                    selected_exprs[alias] = pos_expr
-                selected_exprs[expr] = pos_expr
+                    # get_distinct() refers to annotations by alias, which
+                    # binds to their own position.
+                    selected_exprs[alias] = (
+                        pos_expr if alias in annotation_select else first_pos_expr
+                    )
+                selected_exprs[expr] = first_pos_expr
 
         for field in ordering:
             if hasattr(field, "resolve_expression"):
@@ -465,7 +484,7 @@ class SQLCompiler:
             else:
                 if self.query.combinator and self.select:
                     # Don't use the first model's field because other
-                    # combinated queries might define it differently.
+                    # combined queries might define it differently.
                     yield OrderBy(F(col), descending=descending), False
                 else:
                     # 'col' is of the form 'field' or 'field1__field2' or
@@ -487,6 +506,7 @@ class SQLCompiler:
         """
         result = []
         seen = set()
+        order_by_idx = len(self.query.select)
         for expr, is_ref in self._order_by_pairs():
             resolved = expr.resolve_expression(self.query, allow_joins=True, reuse=None)
             if not is_ref and self.query.combinator and self.select:
@@ -509,9 +529,9 @@ class SQLCompiler:
                         )
                         break
                 else:
-                    # Add column used in ORDER BY clause to the selected
-                    # columns and to each combined query.
-                    order_by_idx = len(self.query.select) + 1
+                    # Ensure the ORDER BY column is selected by each combined
+                    # query.
+                    order_by_idx += 1
                     col_alias = f"__orderbycol{order_by_idx}"
                     for q in self.query.combined_queries:
                         # If fields were explicitly selected through values()
@@ -522,7 +542,11 @@ class SQLCompiler:
                                 "the result set."
                             )
                         q.add_annotation(expr_src, col_alias)
-                    self.query.add_select_col(resolved, col_alias)
+                    # Without an explicit selection, the ordering column is
+                    # supplied by the annotations added to the combined
+                    # queries.
+                    if self.query.selected is not None:
+                        self.query.add_select_col(resolved, col_alias)
                     resolved.set_source_expressions([Ref(col_alias, src)])
             sql, params = self.compile(resolved)
             # Don't add the same column twice, but the order direction is
@@ -558,14 +582,14 @@ class SQLCompiler:
         self.quote_cache[name] = quoted
         return quoted
 
-    # RemovedInDjango70Warning: When the deprecation ends, remove.
+    # RemovedInDjango2028Warning: When the deprecation ends, remove.
     def quote_name_unless_alias(self, name):
         warnings.warn(
             (
                 "SQLCompiler.quote_name_unless_alias() is deprecated. "
                 "Use .quote_name() instead."
             ),
-            category=RemovedInDjango70Warning,
+            category=RemovedInDjango2028Warning,
             skip_file_prefixes=django_file_prefixes(),
         )
         return self.quote_name(name)
@@ -1043,7 +1067,7 @@ class SQLCompiler:
         opts = self.query.get_meta()
 
         for name in self.query.distinct_fields:
-            parts = name.split(LOOKUP_SEP)
+            parts = self.query.get_names_to_join(name)
             _, targets, alias, joins, path, _, transform_function = self._setup_joins(
                 parts, opts, None
             )
@@ -1051,6 +1075,11 @@ class SQLCompiler:
             for target in targets:
                 if name in self.query.annotation_select:
                     result.append(self.connection.ops.quote_name(name))
+                elif name in self.query.annotations:
+                    raise FieldError(
+                        f"Cannot select the {name!r} alias. Use annotate() to "
+                        "promote it."
+                    )
                 else:
                     r, p = self.compile(transform_function(target, alias))
                     result.append(r)
@@ -1067,7 +1096,7 @@ class SQLCompiler:
         """
         name, order = get_order_dir(name, default_order)
         descending = order == "DESC"
-        pieces = name.split(LOOKUP_SEP)
+        pieces = self.query.get_names_to_join(name)
         (
             field,
             targets,
@@ -1780,7 +1809,12 @@ class SQLCompiler:
         return results
 
     def explain_query(self):
-        result = list(self.execute_sql())
+        return self._explain_lines(list(self.execute_sql()))
+
+    async def aexplain_query(self):
+        return list(self._explain_lines(await self.aexecute_sql()))
+
+    def _explain_lines(self, result):
         # Some backends return 1 item tuples with strings, and others return
         # tuples with integers and strings. Flatten them out into strings.
         format_ = self.query.explain_info.format

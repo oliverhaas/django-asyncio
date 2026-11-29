@@ -14,16 +14,62 @@ now.
 """
 
 import asyncio
+import contextlib
+import itertools
+import json
 import unittest
+from unittest import mock
 
 from asgiref import sync as asgiref_sync
+from rsgi.tests import FakeProtocol, FakeScope
 
-from django.db import DEFAULT_DB_ALIAS, connection, connections
+from django.contrib.contenttypes.models import ContentType
+from django.core.handlers.asgi import ASGIHandler, ASGIRequest
+from django.core.handlers.rsgi import RSGIHandler, RSGIRequest
+from django.db import (
+    DEFAULT_DB_ALIAS,
+    IntegrityError,
+    connection,
+    connections,
+    transaction,
+)
 from django.db.models.functions import Abs
 from django.db.models.sql.compiler import SQLCompiler
-from django.test import TransactionTestCase
+from django.db.transaction import TransactionManagementError
+from django.http import HttpResponse
+from django.test import (
+    AsyncRequestFactory,
+    TransactionTestCase,
+    override_settings,
+    skipUnlessDBFeature,
+)
+from django.urls import path
 
-from .models import ManyToManyModel, RelatedModel, SimpleModel
+from .models import (
+    CascadeBase,
+    CascadeChild,
+    DBDefaultOneToOnePK,
+    DBDefaultPK,
+    ManyToManyModel,
+    NullableRef,
+    OrderedChild,
+    RelatedModel,
+    RestrictedRef,
+    SimpleModel,
+    Tag,
+)
+
+
+@contextlib.contextmanager
+def record_queries():
+    queries = []
+
+    def wrapper(execute, sql, params, many, context):
+        queries.append(sql)
+        return execute(sql, params, many, context)
+
+    with connection.execute_wrapper(wrapper):
+        yield queries
 
 
 class NativeAsyncTestMixin:
@@ -172,6 +218,18 @@ class NativeAsyncReadTests(NativeAsyncTestMixin, TransactionTestCase):
         self.assertEqual(remaining, [3, 99, 99])
         self.assertEqual(s2a, 0)
 
+    def test_acontains_native(self):
+        async def body():
+            obj = await SimpleModel.objects.acreate(field=3)
+            other = await SimpleModel.objects.acreate(field=4)
+            qs = SimpleModel.objects.filter(field=3)
+            return await qs.acontains(obj), await qs.acontains(other)
+
+        (found, missing), s2a = self._run_native(body)
+        self.assertIs(found, True)
+        self.assertIs(missing, False)
+        self.assertEqual(s2a, 0)
+
     def test_acreate_native(self):
         async def body():
             obj = await SimpleModel.objects.acreate(field=42)
@@ -203,6 +261,63 @@ class NativeAsyncReadTests(NativeAsyncTestMixin, TransactionTestCase):
         self.assertEqual(partial, 101)
         self.assertEqual(s2a, 0)
         self.assertEqual(SimpleModel.objects.get(pk=inserted_pk).field, 8)
+
+    def test_asave_order_with_respect_to_native(self):
+        async def body():
+            parent = await SimpleModel.objects.acreate(field=1)
+            first = OrderedChild(parent=parent)
+            await first.asave()
+            second = await OrderedChild.objects.acreate(parent=parent)
+            return parent.pk, first.pk, second.pk
+
+        (parent_pk, first_pk, second_pk), s2a = self._run_native(body)
+        self.assertEqual(s2a, 0)
+        parent = SimpleModel.objects.get(pk=parent_pk)
+        self.assertEqual(list(parent.get_orderedchild_order()), [first_pk, second_pk])
+        first = OrderedChild.objects.get(pk=first_pk)
+        self.assertEqual(first.get_next_in_order().pk, second_pk)
+
+    def test_abulk_create_order_with_respect_to_native(self):
+        parent = SimpleModel.objects.create(field=1)
+        existing = OrderedChild.objects.create(parent=parent)
+
+        async def body():
+            with contextlib.suppress(ValueError):
+                async with transaction.atomic():
+                    await OrderedChild.objects.abulk_create(
+                        [OrderedChild(parent=parent)]
+                    )
+                    raise ValueError
+            created = await OrderedChild.objects.abulk_create(
+                [OrderedChild(parent=parent), OrderedChild(parent=parent)]
+            )
+            return [obj.pk for obj in created]
+
+        created_pks, s2a = self._run_native(body)
+        self.assertEqual(s2a, 0)
+        self.assertEqual(
+            list(
+                OrderedChild.objects.filter(parent=parent)
+                .order_by("_order")
+                .values_list("pk", "_order")
+            ),
+            [(existing.pk, 0), (created_pks[0], 1), (created_pks[1], 2)],
+        )
+
+    def test_asave_pk_db_default_skips_python_default_native(self):
+        DBDefaultPK.objects.create(code="kr")
+        DBDefaultPK.objects.create(code="tr")
+
+        async def body():
+            related = DBDefaultPK()
+            obj = DBDefaultOneToOnePK(code_id=related.pk)
+            await related.asave()
+            await obj.asave()
+            return obj.code_id
+
+        code, s2a = self._run_native(body)
+        self.assertNotEqual(code, "tr")
+        self.assertEqual(s2a, 0)
 
     def test_arefresh_from_db_native(self):
         async def body():
@@ -381,6 +496,34 @@ class NativeAsyncReadTests(NativeAsyncTestMixin, TransactionTestCase):
         self.assertEqual(flat, [1, 2, 3])
         self.assertEqual(s2a, 0)
 
+    def test_aexplain_native(self):
+        async def body():
+            qs = SimpleModel.objects.filter(field=1)
+            return await qs.aexplain(), await qs.aexplain(format="json")
+
+        (text, json_plan), s2a = self._run_native(body)
+        self.assertIn("async_simplemodel", text)
+        self.assertIn("Plan", json.loads(json_plan)[0])
+        self.assertEqual(s2a, 0)
+
+    def test_raw_iteration_native(self):
+        async def body():
+            async with transaction.atomic():
+                simple = await SimpleModel.objects.acreate(field=4)
+                await RelatedModel.objects.acreate(simple=simple)
+                raw = SimpleModel.objects.raw(
+                    "SELECT id, field FROM async_simplemodel WHERE field > %s "
+                    "ORDER BY field",
+                    [2],
+                ).prefetch_related("relatedmodel_set")
+                return [
+                    (obj.field, len(obj.relatedmodel_set.all())) async for obj in raw
+                ]
+
+        rows, s2a = self._run_native(body)
+        self.assertEqual(rows, [(3, 0), (4, 1)])
+        self.assertEqual(s2a, 0)
+
 
 @unittest.skipUnless(
     connection.vendor == "postgresql",
@@ -449,6 +592,29 @@ class NativeAsyncRelatedManagerTests(NativeAsyncTestMixin, TransactionTestCase):
         self.assertEqual(after_clear, 0)
         self.assertEqual(s2a, 0)
 
+    def test_reverse_fk_aset_accepts_a_queryset(self):
+        async def body():
+            s = await SimpleModel.objects.acreate(field=1)
+            await RelatedModel.objects.acreate()
+            await s.relatedmodel_set.aset(RelatedModel.objects.all())
+            return await s.relatedmodel_set.acount()
+
+        count, s2a = self._run_native(body)
+        self.assertEqual(count, 1)
+        self.assertEqual(s2a, 0)
+
+    def test_m2m_aset_accepts_a_queryset(self):
+        async def body():
+            m = await ManyToManyModel.objects.acreate()
+            await SimpleModel.objects.acreate(field=1)
+            await SimpleModel.objects.acreate(field=2)
+            await m.simples.aset(SimpleModel.objects.filter(field=2))
+            return [f async for f in m.simples.values_list("field", flat=True)]
+
+        fields, s2a = self._run_native(body)
+        self.assertEqual(fields, [2])
+        self.assertEqual(s2a, 0)
+
     def test_m2m_acreate_native(self):
         async def body():
             m = await ManyToManyModel.objects.acreate()
@@ -459,6 +625,58 @@ class NativeAsyncRelatedManagerTests(NativeAsyncTestMixin, TransactionTestCase):
         (field, count), s2a = self._run_native(body)
         self.assertEqual(field, 42)
         self.assertEqual(count, 1)
+        self.assertEqual(s2a, 0)
+
+
+@unittest.skipUnless(
+    connection.vendor == "postgresql",
+    "Native async related managers are currently postgresql-only.",
+)
+class NativeAsyncGenericRelationTests(NativeAsyncTestMixin, TransactionTestCase):
+    available_apps = ["django.contrib.contenttypes", "async"]
+
+    def test_generic_relation_manager_writes_native(self):
+        simple = SimpleModel.objects.create(field=1)
+        child = CascadeChild.objects.create(simple=simple)
+        other = CascadeChild.objects.create(simple=simple)
+        ContentType.objects.get_for_model(CascadeChild)
+
+        async def pks(manager):
+            return sorted([pk async for pk in manager.values_list("pk", flat=True)])
+
+        async def body():
+            steps = []
+            tag = await child.tags.acreate()
+            steps.append(await child.tags.aget_or_create(pk=tag.pk))
+            steps.append(await child.tags.aupdate_or_create(pk=tag.pk))
+            moved = await other.tags.acreate()
+            saved = await other.tags.acreate()
+            await child.tags.aadd(moved)
+            await child.tags.aadd(saved, bulk=False)
+            steps.append(await pks(child.tags))
+            await child.tags.aremove(moved)
+            steps.append(await pks(Tag.objects))
+            await child.tags.aset([tag])
+            steps.append(await pks(child.tags))
+            await child.tags.aset([tag], bulk=False, clear=True)
+            steps.append(await pks(child.tags))
+            await child.tags.aclear(bulk=False)
+            steps.append(await pks(Tag.objects))
+            return tag, moved, saved, steps
+
+        (tag, moved, saved, steps), s2a = self._run_native(body)
+        self.assertEqual(
+            steps,
+            [
+                (tag, False),
+                (tag, False),
+                sorted([tag.pk, moved.pk, saved.pk]),
+                sorted([tag.pk, saved.pk]),
+                [tag.pk],
+                [tag.pk],
+                [],
+            ],
+        )
         self.assertEqual(s2a, 0)
 
 
@@ -498,6 +716,51 @@ class NativeAsyncAtomicTests(NativeAsyncTestMixin, TransactionTestCase):
         self.assertEqual(count, 0)
         self.assertEqual(s2a, 0)
 
+    def test_atomic_decorates_coroutine_functions(self):
+        @transaction.atomic
+        async def create_and_fail():
+            await SimpleModel.objects.acreate(field=1)
+            raise ValueError("boom")
+
+        @transaction.atomic(savepoint=False)
+        async def create():
+            await SimpleModel.objects.acreate(field=2)
+
+        async def body():
+            with contextlib.suppress(ValueError):
+                await create_and_fail()
+            await create()
+            return [
+                f async for f in SimpleModel.objects.values_list("field", flat=True)
+            ]
+
+        fields, s2a = self._run_native(body)
+        self.assertEqual(fields, [2])
+        self.assertEqual(s2a, 0)
+
+    def test_atomic_decorator_runs_a_fallback_call_inside_a_native_call(self):
+        @transaction.atomic
+        async def create(field, during=None):
+            await SimpleModel.objects.acreate(field=field)
+            if during is not None:
+                await during()
+
+        def fallback_create():
+            try:
+                asgiref_sync.async_to_sync(create)(2)
+            finally:
+                connection.close()
+
+        async def body():
+            await create(
+                1, asgiref_sync.sync_to_async(fallback_create, thread_sensitive=False)
+            )
+
+        self._run_native(body)
+        self.assertEqual(
+            sorted(SimpleModel.objects.values_list("field", flat=True)), [1, 2]
+        )
+
     def test_atomic_nested_savepoint_native(self):
         from django.db import transaction
 
@@ -517,6 +780,47 @@ class NativeAsyncAtomicTests(NativeAsyncTestMixin, TransactionTestCase):
         fields, s2a = self._run_native(body)
         # Outer commits (field=1); inner savepoint rolled back (no field=2).
         self.assertEqual(fields, [1])
+        self.assertEqual(s2a, 0)
+
+    def test_failed_get_or_create_keeps_outer_transaction_usable(self):
+        DBDefaultPK.objects.create(code="en")
+        methods = [
+            DBDefaultPK.objects.aget_or_create,
+            DBDefaultPK.objects.aupdate_or_create,
+        ]
+
+        async def body():
+            counts = []
+            for method in methods:
+                async with transaction.atomic():
+                    with self.assertRaises(IntegrityError):
+                        await method(code__startswith="z", defaults={"code": "en"})
+                    counts.append(await DBDefaultPK.objects.acount())
+            return counts
+
+        counts, s2a = self._run_native(body)
+        self.assertEqual(counts, [1, 1])
+        self.assertEqual(s2a, 0)
+
+    def test_failed_write_marks_outer_transaction_for_rollback(self):
+        DBDefaultPK.objects.create(code="en")
+        DBDefaultPK.objects.create(code="fr")
+        writes = [
+            lambda: DBDefaultPK(code="en").asave(force_insert=True),
+            lambda: DBDefaultPK.objects.filter(code="fr").aupdate(code="en"),
+        ]
+
+        async def body():
+            for write in writes:
+                async with transaction.atomic():
+                    with self.assertRaises(IntegrityError):
+                        await write()
+                    with self.assertRaises(TransactionManagementError):
+                        await DBDefaultPK.objects.acount()
+            return await DBDefaultPK.objects.acount()
+
+        count, s2a = self._run_native(body)
+        self.assertEqual(count, 2)
         self.assertEqual(s2a, 0)
 
 
@@ -554,6 +858,7 @@ class NativeAsyncBatchTests(NativeAsyncTestMixin, TransactionTestCase):
             results = await SQLCompiler.aexecute_sql_batch(compilers)
         return results, len(executes)
 
+    @skipUnlessDBFeature("can_batch_select_queries")
     def test_batch_returns_each_compilers_rows_in_one_execute(self):
         (results, executes), s2a = self._run_native(self._run_batch)
         self.assertEqual(results, [[[(2,), (3,)]], [], [[(3,), (2,), (1,)]]])
@@ -579,3 +884,216 @@ class NativeAsyncBatchTests(NativeAsyncTestMixin, TransactionTestCase):
         self.assertEqual(results, [[[(2,), (3,)]], [], [[(3,), (2,), (1,)]]])
         self.assertEqual(executes, 2)
         self.assertEqual(s2a, 0)
+
+
+class ReadOtherRouter:
+    def db_for_read(self, model, **hints):
+        return "other"
+
+    def db_for_write(self, model, **hints):
+        return DEFAULT_DB_ALIAS
+
+
+@unittest.skipUnless(
+    connection.vendor == "postgresql",
+    "Native async execution path is currently postgresql-only.",
+)
+@override_settings(DATABASE_ROUTERS=[ReadOtherRouter()])
+class NativeAsyncWriteRoutingTests(NativeAsyncTestMixin, TransactionTestCase):
+    available_apps = ["async"]
+    databases = {"default", "other"}
+
+    def test_aupdate_runs_on_the_write_database(self):
+        SimpleModel.objects.using(DEFAULT_DB_ALIAS).create(field=1)
+
+        async def body():
+            try:
+                return await SimpleModel.objects.filter(field=1).aupdate(field=2)
+            finally:
+                await connections["other"].aclose()
+
+        rows, s2a = self._run_native(body)
+        self.assertEqual(rows, 1)
+        self.assertEqual(SimpleModel.objects.using(DEFAULT_DB_ALIAS).get().field, 2)
+        self.assertEqual(s2a, 0)
+
+    def test_abulk_update_runs_on_the_write_database(self):
+        obj = SimpleModel.objects.using(DEFAULT_DB_ALIAS).create(field=1)
+        obj.field = 2
+
+        async def body():
+            try:
+                return await SimpleModel.objects.abulk_update([obj], ["field"])
+            finally:
+                await connections["other"].aclose()
+
+        rows, s2a = self._run_native(body)
+        self.assertEqual(rows, 1)
+        self.assertEqual(SimpleModel.objects.using(DEFAULT_DB_ALIAS).get().field, 2)
+        self.assertEqual(s2a, 0)
+
+
+@unittest.skipUnless(
+    connection.vendor == "postgresql",
+    "Native async execution path is currently postgresql-only.",
+)
+class NativeAsyncCollectorTests(NativeAsyncTestMixin, TransactionTestCase):
+    available_apps = ["django.contrib.contenttypes", "async"]
+
+    def test_cascade_collects_parents_and_generic_relations(self):
+        simple = SimpleModel.objects.create(field=1)
+        child = CascadeChild.objects.create(simple=simple)
+        Tag.objects.create(content_object=child)
+
+        async def body():
+            return await simple.adelete()
+
+        (count, per_model), s2a = self._run_native(body)
+        self.assertEqual(
+            per_model,
+            {
+                "async.SimpleModel": 1,
+                "async.CascadeChild": 1,
+                "async.CascadeBase": 1,
+                "async.Tag": 1,
+            },
+        )
+        self.assertIs(CascadeBase.objects.exists(), False)
+        self.assertIs(Tag.objects.exists(), False)
+        self.assertEqual(s2a, 0)
+
+    def test_cascade_collects_generic_relations_with_a_cold_content_type_cache(self):
+        simple = SimpleModel.objects.create(field=1)
+        child = CascadeChild.objects.create(simple=simple)
+        Tag.objects.create(content_object=child)
+        ContentType.objects.clear_cache()
+
+        async def body():
+            return await simple.adelete()
+
+        (count, per_model), s2a = self._run_native(body)
+        self.assertEqual(per_model["async.Tag"], 1)
+        self.assertIs(Tag.objects.exists(), False)
+        self.assertEqual(s2a, 0)
+
+    def test_restricted_rows_deleted_through_a_cascade(self):
+        simple = SimpleModel.objects.create(field=1)
+        related = RelatedModel.objects.create(simple=simple)
+        RestrictedRef.objects.create(related=related, simple=simple)
+
+        async def body():
+            return await simple.adelete()
+
+        (count, per_model), s2a = self._run_native(body)
+        self.assertEqual(
+            per_model,
+            {
+                "async.SimpleModel": 1,
+                "async.RelatedModel": 1,
+                "async.RestrictedRef": 1,
+            },
+        )
+        self.assertEqual(s2a, 0)
+
+    def test_queryset_adelete_fast_deletes_without_fetching(self):
+        simple = SimpleModel.objects.create(field=1)
+        OrderedChild.objects.create(parent=simple)
+        OrderedChild.objects.create(parent=simple)
+
+        async def body():
+            with record_queries() as queries:
+                result = await OrderedChild.objects.all().adelete()
+            return result, queries
+
+        (result, queries), s2a = self._run_native(body)
+        self.assertEqual(result, (2, {"async.OrderedChild": 2}))
+        self.assertEqual(len(queries), 1)
+        self.assertTrue(queries[0].startswith("DELETE"))
+        self.assertEqual(s2a, 0)
+
+    def test_set_null_updates_without_fetching(self):
+        simple = SimpleModel.objects.create(field=1)
+        ref = NullableRef.objects.create(simple=simple)
+
+        async def body():
+            with record_queries() as queries:
+                await simple.adelete()
+            return queries
+
+        queries, s2a = self._run_native(body)
+        ref.refresh_from_db()
+        self.assertIsNone(ref.simple_id)
+        self.assertEqual(
+            [q for q in queries if q.startswith("SELECT") and "nullableref" in q],
+            [],
+        )
+        self.assertEqual(s2a, 0)
+
+
+@unittest.skipUnless(
+    connection.vendor == "postgresql",
+    "Native async execution path is currently postgresql-only.",
+)
+class NativeAsyncRequestConnectionTests(NativeAsyncTestMixin, TransactionTestCase):
+    available_apps = ["async"]
+
+    def test_request_closes_the_connections_of_its_tasks(self):
+        wrappers = []
+
+        async def count():
+            await SimpleModel.objects.acount()
+            wrappers.append(connections[DEFAULT_DB_ALIAS])
+
+        async def view(request):
+            await asyncio.gather(count(), count())
+            await count()
+            return HttpResponse()
+
+        class ViewASGIRequest(ASGIRequest):
+            urlconf = (path("", view),)
+
+        class ViewASGIHandler(ASGIHandler):
+            request_class = ViewASGIRequest
+
+        class ViewRSGIRequest(RSGIRequest):
+            urlconf = (path("", view),)
+
+        class ViewRSGIHandler(RSGIHandler):
+            request_class = ViewRSGIRequest
+
+        async def asgi_status():
+            messages = [{"type": "http.request"}]
+            sent = []
+
+            async def receive():
+                if messages:
+                    return messages.pop()
+                await asyncio.Event().wait()
+
+            async def send(message):
+                sent.append(message)
+
+            scope = AsyncRequestFactory()._base_scope(path="/")
+            await ViewASGIHandler()(scope, receive, send)
+            return sent[0]["status"]
+
+        async def rsgi_status():
+            proto = FakeProtocol()
+            await ViewRSGIHandler().__rsgi__(FakeScope(), proto)
+            return proto.status
+
+        for request, max_age in itertools.product((asgi_status, rsgi_status), (0, 60)):
+            wrappers.clear()
+            with (
+                self.subTest(handler=request.__name__, conn_max_age=max_age),
+                mock.patch.dict(
+                    connections.settings[DEFAULT_DB_ALIAS], CONN_MAX_AGE=max_age
+                ),
+            ):
+                status, s2a = self._run_native(request)
+                self.assertEqual(status, 200)
+                self.assertEqual(len({id(wrapper) for wrapper in wrappers}), 3)
+                self.assertEqual(
+                    [wrapper.async_connection for wrapper in wrappers], [None] * 3
+                )
+                self.assertEqual(s2a, 0)

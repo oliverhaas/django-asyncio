@@ -1,4 +1,5 @@
 from django.contrib.postgres.signals import (
+    async_type_oids,
     get_citext_oids,
     get_hstore_oids,
     register_type_handlers,
@@ -33,6 +34,7 @@ class CreateExtension(Operation):
         # Clear cached, stale oids.
         get_hstore_oids.cache_clear()
         get_citext_oids.cache_clear()
+        async_type_oids.clear()
         # Registering new type handlers cannot be done before the extension is
         # installed, otherwise a subsequent data migration would use the same
         # connection.
@@ -54,6 +56,7 @@ class CreateExtension(Operation):
         # Clear cached, stale oids.
         get_hstore_oids.cache_clear()
         get_citext_oids.cache_clear()
+        async_type_oids.clear()
 
     def extension_exists(self, schema_editor, extension):
         with schema_editor.connection.cursor() as cursor:

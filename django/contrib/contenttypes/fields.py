@@ -17,12 +17,16 @@ from django.db.models.fields.related import (
     ReverseManyToOneDescriptor,
     lazy_related_operation,
 )
-from django.db.models.query import prefetch_related_objects
+from django.db.models.query import (
+    QuerySet,
+    _PrefetchQuerysets,
+    _use_native_async,
+    prefetch_related_objects,
+)
 from django.db.models.query_utils import PathInfo
 from django.db.models.sql import AND
 from django.db.models.sql.where import WhereNode
 from django.db.models.utils import AltersData
-from django.utils.functional import cached_property
 
 
 class GenericForeignKey(FieldCacheMixin, Field):
@@ -56,7 +60,7 @@ class GenericForeignKey(FieldCacheMixin, Field):
         attname, column = super().get_attname_column()
         return attname, None
 
-    @cached_property
+    @functools.cached_property
     def ct_field_attname(self):
         return self.model._meta.get_field(self.ct_field).attname
 
@@ -153,7 +157,7 @@ class GenericForeignKey(FieldCacheMixin, Field):
             else:
                 return []
 
-    @cached_property
+    @functools.cached_property
     def cache_name(self):
         return self.name
 
@@ -180,7 +184,7 @@ class GenericForeignKeyDescriptor:
     def is_cached(self, instance):
         return self.field.is_cached(instance)
 
-    def get_prefetch_querysets(self, instances, querysets=None):
+    def _get_prefetch_queryset_parts(self, instances, querysets=None):
         custom_queryset_dict = {}
         if querysets is not None:
             for queryset in querysets:
@@ -208,7 +212,7 @@ class GenericForeignKeyDescriptor:
                     fk_dict[ct_id].add(fk_val)
                     instance_dict[ct_id] = instance
 
-        ret_val = []
+        ct_querysets = []
         for ct_id, fkeys in fk_dict.items():
             if ct_id in custom_queryset_dict:
                 # Return values from the custom queryset, if provided.
@@ -218,7 +222,7 @@ class GenericForeignKeyDescriptor:
                 ct = self.field.get_content_type(id=ct_id, using=instance._state.db)
                 queryset = ct.get_all_objects_for_this_type(pk__in=fkeys)
 
-            ret_val.extend(queryset.fetch_mode(instances[0]._state.fetch_mode))
+            ct_querysets.append(queryset.fetch_mode(instances[0]._state.fetch_mode))
 
         # For doing the join in Python, we have to match both the FK val and
         # the content type, so we use a callable that returns a (fk, class)
@@ -234,13 +238,39 @@ class GenericForeignKeyDescriptor:
                 return str(getattr(obj, self.field.fk_field)), model
 
         return (
-            ret_val,
+            ct_querysets,
             lambda obj: (obj._meta.pk.value_to_string(obj), obj.__class__),
             gfk_key,
             True,
             self.field.name,
             False,
         )
+
+    def get_prefetch_querysets(self, instances, querysets=None):
+        ct_querysets, *parts = self._get_prefetch_queryset_parts(instances, querysets)
+        return [obj for queryset in ct_querysets for obj in queryset], *parts
+
+    def _get_prefetch_plan(self, instances, querysets=None):
+        """
+        Return get_prefetch_querysets() with the querysets of the content types
+        unevaluated, and None in place of a callable that sets reverse caches.
+        """
+        ct_querysets, *parts = self._get_prefetch_queryset_parts(instances, querysets)
+        return _PrefetchQuerysets(ct_querysets), *parts, None
+
+    async def _aprepare_prefetch(self, instances, querysets=None):
+        """Cache the content types that _get_prefetch_plan() reads."""
+        for queryset in querysets or ():
+            await ContentType.objects.db_manager(queryset.db).aget_for_model(
+                queryset.query.model, for_concrete_model=self.field.for_concrete_model
+            )
+        ct_attname = self.field.model._meta.get_field(self.field.ct_field).attname
+        for using, ct_id in {
+            (instance._state.db, getattr(instance, ct_attname))
+            for instance in instances
+        }:
+            if ct_id is not None:
+                await ContentType.objects.db_manager(using).aget_for_id(ct_id)
 
     def __get__(self, instance, cls=None):
         if instance is None:
@@ -585,6 +615,13 @@ class GenericRelation(ForeignObject):
             }
         )
 
+    async def abulk_related_objects(self, objs, using=DEFAULT_DB_ALIAS):
+        # Fill the content type cache without a sync query.
+        await ContentType.objects.db_manager(using).aget_for_model(
+            self.model, for_concrete_model=self.for_concrete_model
+        )
+        return self.bulk_related_objects(objs, using)
+
 
 class ReverseGenericManyToOneDescriptor(ReverseManyToOneDescriptor):
     """
@@ -599,12 +636,23 @@ class ReverseGenericManyToOneDescriptor(ReverseManyToOneDescriptor):
     ``post.comments`` is a ReverseGenericManyToOneDescriptor instance.
     """
 
-    @cached_property
+    @functools.cached_property
     def related_manager_cls(self):
         return create_generic_related_manager(
             self.rel.model._default_manager.__class__,
             self.rel,
         )
+
+    async def _aprepare_prefetch(self, instances, querysets=None):
+        """
+        Cache the content types that the related manager of the first instance
+        reads for all the instances.
+        """
+        manager = ContentType.objects.db_manager(next(iter(instances))._state.db)
+        for model in {type(instance) for instance in instances}:
+            await manager.aget_for_model(
+                model, for_concrete_model=self.field.for_concrete_model
+            )
 
 
 def create_generic_related_manager(superclass, rel):
@@ -650,12 +698,12 @@ def create_generic_related_manager(superclass, rel):
             """
             Filter the queryset for the instance this manager is bound to.
             """
-            db = self._db or router.db_for_read(self.model, instance=self.instance)
             with queryset._avoid_cloning():
-                return (
-                    queryset.using(db)
-                    .fetch_mode(self.instance._state.fetch_mode)
-                    .filter(**self.core_filters)
+                queryset._add_hints(instance=self.instance)
+                if self._db:
+                    queryset = queryset.using(self._db)
+                return queryset.fetch_mode(self.instance._state.fetch_mode).filter(
+                    **self.core_filters
                 )
 
         def _remove_prefetched_objects(self):
@@ -758,7 +806,42 @@ def create_generic_related_manager(superclass, rel):
         add.alters_data = True
 
         async def aadd(self, *objs, bulk=True):
-            return await sync_to_async(self.add)(*objs, bulk=bulk)
+            db = router.db_for_write(self.model, instance=self.instance)
+            if not _use_native_async(db):
+                return await sync_to_async(self.add)(*objs, bulk=bulk)
+            self._remove_prefetched_objects()
+
+            def check_and_update_obj(obj):
+                if not isinstance(obj, self.model):
+                    raise TypeError(
+                        "'%s' instance expected, got %r"
+                        % (self.model._meta.object_name, obj)
+                    )
+                setattr(obj, self.content_type_field_name, self.content_type)
+                setattr(obj, self.object_id_field_name, self.pk_val)
+
+            if bulk:
+                pks = []
+                for obj in objs:
+                    if obj._state.adding or obj._state.db != db:
+                        raise ValueError(
+                            "%r instance isn't saved. Use bulk=False or save "
+                            "the object first." % obj
+                        )
+                    check_and_update_obj(obj)
+                    pks.append(obj.pk)
+
+                await self.model._base_manager.using(db).filter(pk__in=pks).aupdate(
+                    **{
+                        self.content_type_field_name: self.content_type,
+                        self.object_id_field_name: self.pk_val,
+                    }
+                )
+            else:
+                async with transaction._async_atomic(using=db):
+                    for obj in objs:
+                        check_and_update_obj(obj)
+                        await obj.asave()
 
         aadd.alters_data = True
 
@@ -770,7 +853,12 @@ def create_generic_related_manager(superclass, rel):
         remove.alters_data = True
 
         async def aremove(self, *objs, bulk=True):
-            return await sync_to_async(self.remove)(*objs, bulk=bulk)
+            db = router.db_for_write(self.model, instance=self.instance)
+            if not _use_native_async(db):
+                return await sync_to_async(self.remove)(*objs, bulk=bulk)
+            if not objs:
+                return
+            await self._aclear(self.filter(pk__in=[o.pk for o in objs]), bulk)
 
         aremove.alters_data = True
 
@@ -780,7 +868,10 @@ def create_generic_related_manager(superclass, rel):
         clear.alters_data = True
 
         async def aclear(self, *, bulk=True):
-            return await sync_to_async(self.clear)(bulk=bulk)
+            db = router.db_for_write(self.model, instance=self.instance)
+            if not _use_native_async(db):
+                return await sync_to_async(self.clear)(bulk=bulk)
+            await self._aclear(self, bulk)
 
         aclear.alters_data = True
 
@@ -798,6 +889,19 @@ def create_generic_related_manager(superclass, rel):
                         obj.delete()
 
         _clear.alters_data = True
+
+        async def _aclear(self, queryset, bulk):
+            self._remove_prefetched_objects()
+            db = router.db_for_write(self.model, instance=self.instance)
+            queryset = queryset.using(db)
+            if bulk:
+                await queryset.adelete()
+            else:
+                async with transaction._async_atomic(using=db):
+                    async for obj in queryset:
+                        await obj.adelete()
+
+        _aclear.alters_data = True
 
         def set(self, objs, *, bulk=True, clear=False):
             # Force evaluation of `objs` in case it's a queryset whose value
@@ -824,7 +928,27 @@ def create_generic_related_manager(superclass, rel):
         set.alters_data = True
 
         async def aset(self, objs, *, bulk=True, clear=False):
-            return await sync_to_async(self.set)(objs, bulk=bulk, clear=clear)
+            db = router.db_for_write(self.model, instance=self.instance)
+            if not _use_native_async(db):
+                return await sync_to_async(self.set)(objs, bulk=bulk, clear=clear)
+            if isinstance(objs, QuerySet):
+                objs = [obj async for obj in objs]
+            objs = tuple(objs)
+            async with transaction._async_atomic(using=db):
+                if clear:
+                    await self.aclear()
+                    await self.aadd(*objs, bulk=bulk)
+                else:
+                    old_objs = {obj async for obj in self.using(db).all()}
+                    new_objs = []
+                    for obj in objs:
+                        if obj in old_objs:
+                            old_objs.remove(obj)
+                        else:
+                            new_objs.append(obj)
+
+                    await self.aremove(*old_objs)
+                    await self.aadd(*new_objs, bulk=bulk)
 
         aset.alters_data = True
 
@@ -838,7 +962,13 @@ def create_generic_related_manager(superclass, rel):
         create.alters_data = True
 
         async def acreate(self, **kwargs):
-            return await sync_to_async(self.create)(**kwargs)
+            db = router.db_for_write(self.model, instance=self.instance)
+            if not _use_native_async(db):
+                return await sync_to_async(self.create)(**kwargs)
+            self._remove_prefetched_objects()
+            kwargs[self.content_type_field_name] = self.content_type
+            kwargs[self.object_id_field_name] = self.pk_val
+            return await super().using(db).acreate(**kwargs)
 
         acreate.alters_data = True
 
@@ -851,7 +981,12 @@ def create_generic_related_manager(superclass, rel):
         get_or_create.alters_data = True
 
         async def aget_or_create(self, **kwargs):
-            return await sync_to_async(self.get_or_create)(**kwargs)
+            db = router.db_for_write(self.model, instance=self.instance)
+            if not _use_native_async(db):
+                return await sync_to_async(self.get_or_create)(**kwargs)
+            kwargs[self.content_type_field_name] = self.content_type
+            kwargs[self.object_id_field_name] = self.pk_val
+            return await super().using(db).aget_or_create(**kwargs)
 
         aget_or_create.alters_data = True
 
@@ -864,7 +999,12 @@ def create_generic_related_manager(superclass, rel):
         update_or_create.alters_data = True
 
         async def aupdate_or_create(self, **kwargs):
-            return await sync_to_async(self.update_or_create)(**kwargs)
+            db = router.db_for_write(self.model, instance=self.instance)
+            if not _use_native_async(db):
+                return await sync_to_async(self.update_or_create)(**kwargs)
+            kwargs[self.content_type_field_name] = self.content_type
+            kwargs[self.object_id_field_name] = self.pk_val
+            return await super().using(db).aupdate_or_create(**kwargs)
 
         aupdate_or_create.alters_data = True
 

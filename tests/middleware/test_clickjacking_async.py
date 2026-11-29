@@ -72,3 +72,16 @@ class XFrameOptionsMiddlewareAsyncTests(SimpleTestCase):
         with override_settings(X_FRAME_OPTIONS="SAMEORIGIN"):
             response = await XFrameOptionsMiddleware(exempt_response)(request)
         self.assertIsNone(response.headers.get("X-Frame-Options"))
+
+    async def test_subclass_process_response_override(self):
+        class CustomXFrameOptionsMiddleware(XFrameOptionsMiddleware):
+            def process_response(self, request, response):
+                response = super().process_response(request, response)
+                response.headers["X-Custom"] = "1"
+                return response
+
+        request = self.async_request_factory.get("/")
+        with override_settings(X_FRAME_OPTIONS="DENY"):
+            response = await CustomXFrameOptionsMiddleware(get_response_empty)(request)
+        self.assertEqual(response.headers["X-Frame-Options"], "DENY")
+        self.assertEqual(response.headers["X-Custom"], "1")

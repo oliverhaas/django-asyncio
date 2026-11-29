@@ -11,18 +11,32 @@ coroutine function and routes through the async path. The locmem cache
 backend provides real ``aget`` / ``aset`` implementations under the hood.
 """
 
+import asyncio
+
 from django.core.cache import cache
+from django.core.cache.backends.locmem import LocMemCache
 from django.http import HttpResponse
 from django.middleware.cache import (
     CacheMiddleware,
     FetchFromCacheMiddleware,
     UpdateCacheMiddleware,
 )
+from django.template import engines
+from django.template.response import TemplateResponse
 from django.test import AsyncRequestFactory, SimpleTestCase, override_settings
 
 
 async def _empty_response(request):
     return HttpResponse()
+
+
+class EventLoopGuardCache(LocMemCache):
+    def set(self, *args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return super().set(*args, **kwargs)
+        raise AssertionError("cache.set() ran on the event loop.")
 
 
 @override_settings(
@@ -157,3 +171,25 @@ class AsyncCacheMiddlewareTests(SimpleTestCase):
         # View was not entered a second time.
         self.assertEqual(calls, 1)
         self.assertEqual(second.content, b"call 1")
+
+    @override_settings(
+        CACHES={
+            "default": {
+                "BACKEND": "cache.test_middleware_async.EventLoopGuardCache",
+            },
+        },
+    )
+    async def test_rendered_template_response_is_cached_off_the_event_loop(self):
+        async def get_response(request):
+            template = engines["django"].from_string("rendered")
+            response = TemplateResponse(request, template)
+            response.render()
+            return response
+
+        seed_request = self.factory.get(self.path)
+        seed_request._cache_update_cache = True
+        await UpdateCacheMiddleware(get_response)(seed_request)
+        response = await FetchFromCacheMiddleware(_empty_response)(
+            self.factory.get(self.path)
+        )
+        self.assertEqual(response.content, b"rendered")

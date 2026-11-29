@@ -6,8 +6,8 @@ import asyncio
 import copy
 import operator
 import warnings
-from contextlib import nullcontext
-from functools import reduce
+from contextlib import aclosing, nullcontext
+from functools import cached_property, partial, reduce
 from itertools import chain, islice
 from weakref import ref as weak_ref
 
@@ -17,6 +17,7 @@ import django
 from django.conf import settings
 from django.core import exceptions
 from django.db import (
+    DEFAULT_DB_ALIAS,
     DJANGO_VERSION_PICKLE_KEY,
     IntegrityError,
     NotSupportedError,
@@ -27,7 +28,16 @@ from django.db import (
 from django.db.models import AutoField, DateField, DateTimeField, Field, Max, sql
 from django.db.models.constants import LOOKUP_SEP, OnConflict
 from django.db.models.deletion import Collector
-from django.db.models.expressions import Case, DatabaseDefault, F, OrderBy, Value, When
+from django.db.models.expressions import (
+    Case,
+    Col,
+    ColPairs,
+    DatabaseDefault,
+    F,
+    OrderBy,
+    Value,
+    When,
+)
 from django.db.models.fetch_modes import FETCH_ONE
 from django.db.models.functions import Cast, Trunc
 from django.db.models.query_utils import PROHIBITED_FILTER_KWARGS, FilteredRelation, Q
@@ -37,9 +47,14 @@ from django.db.models.utils import (
     create_namedtuple_class,
     resolve_callables,
 )
-from django.utils import timezone
-from django.utils.deprecation import RemovedInDjango70Warning, django_file_prefixes
-from django.utils.functional import cached_property
+from django.utils import functional, timezone
+from django.utils.deprecation import (
+    RemovedInDjango2028Warning,
+    RemovedInDjango2029Warning,
+    warn_about_external_use,
+)
+from django.utils.inspect import func_accepts_kwargs, func_supports_parameter
+from django.utils.warnings import django_file_prefixes
 
 # The maximum number of results to fetch in a get() query.
 MAX_GET_RESULTS = 21
@@ -86,6 +101,34 @@ def _use_native_async(db):
     if not supports:
         return False
     return getattr(AsyncToSync.executors, "current", None) is None
+
+
+# RemovedInDjango2028Warning: When the deprecation ends, remove this function
+# and restore direct model_cls.from_db(..., fetch_mode=fetch_mode) calls at
+# its call sites.
+def _get_from_db(model_cls, fetch_mode):
+    """
+    Return a callable equivalent to model_cls.from_db with fetch_mode already
+    bound, accommodating deprecated from_db() overrides that don't accept the
+    fetch_mode keyword argument.
+    """
+    from django.db.models import Model
+
+    from_db = model_cls.from_db
+    if (
+        from_db.__func__ is Model.from_db.__func__
+        or func_supports_parameter(from_db, "fetch_mode")
+        or func_accepts_kwargs(from_db)
+    ):
+        return partial(from_db, fetch_mode=fetch_mode)
+    warnings.warn(
+        f"{model_cls.__qualname__}.from_db() must accept a fetch_mode keyword "
+        "argument. Support for from_db() methods that do not accept it is "
+        "deprecated.",
+        RemovedInDjango2028Warning,
+        skip_file_prefixes=django_file_prefixes(),
+    )
+    return from_db
 
 
 class BaseIterable:
@@ -176,6 +219,10 @@ class ModelIterable(BaseIterable):
         init_list = [
             f[0].target.attname for f in select[model_fields_start:model_fields_end]
         ]
+        # RemovedInDjango2028Warning: When the deprecation ends, remove this
+        # assignment and call model_cls.from_db(..., fetch_mode=fetch_mode)
+        # directly in the loop below.
+        from_db = _get_from_db(model_cls, fetch_mode)
         related_populators = get_related_populators(klass_info, select, db, fetch_mode)
         known_related_objects = [
             (
@@ -195,11 +242,10 @@ class ModelIterable(BaseIterable):
         ]
         peers = []
         for row in compiler.results_iter(results):
-            obj = model_cls.from_db(
+            obj = from_db(
                 db,
                 init_list,
                 row[model_fields_start:model_fields_end],
-                fetch_mode=fetch_mode,
             )
             if fetch_mode.track_peers:
                 peers.append(weak_ref(obj))
@@ -236,54 +282,63 @@ class RawModelIterable(BaseIterable):
     """
 
     def __iter__(self):
+        query = self.queryset.query
+        query_iterator = iter(query)
+        try:
+            yield from self._instances(query_iterator)
+        finally:
+            # Done iterating the Query. If it has its own cursor, close it.
+            if hasattr(query, "cursor") and query.cursor:
+                query.cursor.close()
+
+    async def _aiter_native(self):
+        query = self.queryset.query
+        rows = await query._aexecute_query()
+        try:
+            for instance in self._instances(iter(rows)):
+                yield instance
+        finally:
+            await query.cursor.close()
+
+    def _instances(self, query_iterator):
         # Cache some things for performance reasons outside the loop.
         db = self.queryset.db
         query = self.queryset.query
         connection = connections[db]
         compiler = connection.ops.compiler("SQLCompiler")(query, connection, db)
-        query_iterator = iter(query)
-
-        try:
-            (
-                model_init_names,
-                model_init_pos,
-                annotation_fields,
-            ) = self.queryset.resolve_model_init_order()
-            model_cls = self.queryset.model
-            if any(
-                f.attname not in model_init_names for f in model_cls._meta.pk_fields
-            ):
-                raise exceptions.FieldDoesNotExist(
-                    "Raw query must include the primary key"
-                )
-            fields = [self.queryset.model_fields.get(c) for c in self.queryset.columns]
-            cols = [f.get_col(f.model._meta.db_table) if f else None for f in fields]
-            converters = compiler.get_converters(cols)
-            if converters:
-                query_iterator = compiler.apply_converters(query_iterator, converters)
-            if compiler.has_composite_fields(cols):
-                query_iterator = compiler.composite_fields_to_tuples(
-                    query_iterator, cols
-                )
-            fetch_mode = self.queryset._fetch_mode
-            peers = []
-            for values in query_iterator:
-                # Associate fields to values
-                model_init_values = [values[pos] for pos in model_init_pos]
-                instance = model_cls.from_db(
-                    db, model_init_names, model_init_values, fetch_mode=fetch_mode
-                )
-                if fetch_mode.track_peers:
-                    peers.append(weak_ref(instance))
-                    instance._state.peers = peers
-                if annotation_fields:
-                    for column, pos in annotation_fields:
-                        setattr(instance, column, values[pos])
-                yield instance
-        finally:
-            # Done iterating the Query. If it has its own cursor, close it.
-            if hasattr(query, "cursor") and query.cursor:
-                query.cursor.close()
+        (
+            model_init_names,
+            model_init_pos,
+            annotation_fields,
+        ) = self.queryset.resolve_model_init_order()
+        model_cls = self.queryset.model
+        if any(f.attname not in model_init_names for f in model_cls._meta.pk_fields):
+            raise exceptions.FieldDoesNotExist("Raw query must include the primary key")
+        fields = [self.queryset.model_fields.get(c) for c in self.queryset.columns]
+        cols = [f.get_col(f.model._meta.db_table) if f else None for f in fields]
+        converters = compiler.get_converters(cols)
+        if converters:
+            query_iterator = compiler.apply_converters(query_iterator, converters)
+        if compiler.has_composite_fields(cols):
+            query_iterator = compiler.composite_fields_to_tuples(query_iterator, cols)
+        fetch_mode = self.queryset._fetch_mode
+        # RemovedInDjango2028Warning: When the deprecation ends, remove
+        # this assignment and call
+        # model_cls.from_db(..., fetch_mode=fetch_mode) directly in the
+        # loop below.
+        from_db = _get_from_db(model_cls, fetch_mode)
+        peers = []
+        for values in query_iterator:
+            # Associate fields to values
+            model_init_values = [values[pos] for pos in model_init_pos]
+            instance = from_db(db, model_init_names, model_init_values)
+            if fetch_mode.track_peers:
+                peers.append(weak_ref(instance))
+                instance._state.peers = peers
+            if annotation_fields:
+                for column, pos in annotation_fields:
+                    setattr(instance, column, values[pos])
+            yield instance
 
 
 class ValuesIterable(BaseIterable):
@@ -687,41 +742,60 @@ class QuerySet(AltersData):
         )
         return self._iterator(use_chunked_fetch, chunk_size)
 
-    async def aiterator(self, chunk_size=2000):
+    async def aiterator(self, chunk_size=None):
         """
         An asynchronous iterator over the results from applying this QuerySet
         to the database.
         """
-        if chunk_size <= 0:
+        if chunk_size is None:
+            if self._prefetch_related_lookups:
+                # RemovedInDjango2029Warning: Replace the warning with:
+                # raise ValueError(
+                #     "chunk_size must be provided when using "
+                #     "QuerySet.aiterator() after prefetch_related()."
+                # )
+                warnings.warn(
+                    "Using QuerySet.aiterator() after prefetch_related() without "
+                    "providing a chunk_size is deprecated and will raise a "
+                    "ValueError in Django 2029.",
+                    category=RemovedInDjango2029Warning,
+                    skip_file_prefixes=django_file_prefixes(),
+                )
+                # RemovedInDjango2029Warning: Remove when the deprecation ends.
+                chunk_size = 2000
+        elif chunk_size <= 0:
             raise ValueError("Chunk size must be strictly positive.")
         use_chunked_fetch = not connections[self.db].settings_dict.get(
             "DISABLE_SERVER_SIDE_CURSORS"
         )
         iterable = self._iterable_class(
-            self, chunked_fetch=use_chunked_fetch, chunk_size=chunk_size
+            self,
+            chunked_fetch=use_chunked_fetch,
+            chunk_size=chunk_size or 2000,
         )
-        if self._prefetch_related_lookups:
-            results = []
+        async with aclosing(aiter(iterable)) as iterator:
+            if self._prefetch_related_lookups:
+                results = []
 
-            async for item in iterable:
-                results.append(item)
-                if len(results) >= chunk_size:
+                async for item in iterator:
+                    results.append(item)
+                    if len(results) >= chunk_size:
+                        await aprefetch_related_objects(
+                            results, *self._prefetch_related_lookups
+                        )
+                        for result in results:
+                            yield result
+                        results.clear()
+
+                if results:
                     await aprefetch_related_objects(
                         results, *self._prefetch_related_lookups
                     )
                     for result in results:
                         yield result
-                    results.clear()
-
-            if results:
-                await aprefetch_related_objects(
-                    results, *self._prefetch_related_lookups
-                )
-                for result in results:
-                    yield result
-        else:
-            async for item in iterable:
-                yield item
+            else:
+                async for item in iterator:
+                    yield item
 
     def aggregate(self, *args, **kwargs):
         """
@@ -887,6 +961,7 @@ class QuerySet(AltersData):
         # TestCase): model construction can itself perform sync DB I/O (a
         # GenericForeignKey resolving its ContentType), which must run on the
         # sync connection, and the sync transaction must see the new row.
+        self._for_write = True
         if not _use_native_async(self.db):
             return await sync_to_async(self.create)(**kwargs)
         reverse_one_to_one_fields = frozenset(kwargs).intersection(
@@ -898,7 +973,6 @@ class QuerySet(AltersData):
                 % ", ".join(reverse_one_to_one_fields)
             )
         obj = self.model(**kwargs)
-        self._for_write = True
         await obj.asave(force_insert=True, using=self.db)
         obj._state.fetch_mode = self._fetch_mode
         return obj
@@ -908,6 +982,7 @@ class QuerySet(AltersData):
     def _prepare_for_bulk_create(self, objs):
         objs_with_pk, objs_without_pk = [], []
         for obj in objs:
+            obj._prepare_related_fields_for_save(operation_name="bulk_create")
             if isinstance(obj.pk, DatabaseDefault):
                 objs_without_pk.append(obj)
             elif obj._is_pk_set():
@@ -918,7 +993,6 @@ class QuerySet(AltersData):
                     objs_with_pk.append(obj)
                 else:
                     objs_without_pk.append(obj)
-            obj._prepare_related_fields_for_save(operation_name="bulk_create")
         return objs_with_pk, objs_without_pk
 
     def _check_bulk_create_options(
@@ -1111,6 +1185,33 @@ class QuerySet(AltersData):
                     obj._order = group_next_order
                     group_next_orders[group_key] += 1
 
+    async def _ahandle_order_with_respect_to(self, objs):
+        if objs and (order_wrt := self.model._meta.order_with_respect_to):
+            get_filter_kwargs_for_object = order_wrt.get_filter_kwargs_for_object
+            attnames = list(get_filter_kwargs_for_object(objs[0]))
+            group_keys = set()
+            obj_groups = []
+            for obj in objs:
+                group_key = tuple(get_filter_kwargs_for_object(obj).values())
+                group_keys.add(group_key)
+                obj_groups.append((obj, group_key))
+            filters = [
+                Q.create(list(zip(attnames, group_key))) for group_key in group_keys
+            ]
+            next_orders = (
+                self.model._base_manager.using(self.db)
+                .filter(reduce(operator.or_, filters))
+                .values_list(*attnames)
+                .annotate(_order__max=Max("_order") + 1)
+            )
+            group_next_orders = dict.fromkeys(group_keys, 0)
+            async for *group_key, next_order in next_orders:
+                group_next_orders[tuple(group_key)] = next_order
+            for obj, group_key in obj_groups:
+                if getattr(obj, "_order", None) is None:
+                    obj._order = group_next_orders[group_key]
+                    group_next_orders[group_key] += 1
+
     bulk_create.alters_data = True
 
     async def abulk_create(
@@ -1122,12 +1223,8 @@ class QuerySet(AltersData):
         update_fields=None,
         unique_fields=None,
     ):
-        # order_with_respect_to needs an extra async query to compute _order;
-        # defer that (and non-async backends / async_to_sync) to the sync path.
-        if (
-            not _use_native_async(self.db)
-            or self.model._meta.order_with_respect_to is not None
-        ):
+        self._for_write = True
+        if not _use_native_async(self.db):
             return await sync_to_async(self.bulk_create)(
                 objs=objs,
                 batch_size=batch_size,
@@ -1157,7 +1254,6 @@ class QuerySet(AltersData):
             update_fields,
             unique_fields,
         )
-        self._for_write = True
         fields = [f for f in opts.concrete_fields if not f.generated]
         objs = list(objs)
         objs_with_pk, objs_without_pk = self._prepare_for_bulk_create(objs)
@@ -1166,6 +1262,7 @@ class QuerySet(AltersData):
         else:
             context = nullcontext()
         async with context:
+            await self._ahandle_order_with_respect_to(objs)
             if objs_with_pk:
                 returned_columns = await self._abatched_insert(
                     objs_with_pk,
@@ -1279,6 +1376,7 @@ class QuerySet(AltersData):
     bulk_update.alters_data = True
 
     async def abulk_update(self, objs, fields, batch_size=None):
+        self._for_write = True
         if not _use_native_async(self.db):
             return await sync_to_async(self.bulk_update)(
                 objs=objs,
@@ -1327,18 +1425,18 @@ class QuerySet(AltersData):
     get_or_create.alters_data = True
 
     async def aget_or_create(self, defaults=None, **kwargs):
+        self._for_write = True
         if not _use_native_async(self.db):
             return await sync_to_async(self.get_or_create)(
                 defaults=defaults,
                 **kwargs,
             )
-        self._for_write = True
         try:
             return await self.aget(**kwargs), False
         except self.model.DoesNotExist:
             params = self._extract_model_params(defaults, **kwargs)
             try:
-                async with transaction._async_atomic(using=self.db):
+                async with transaction.atomic(using=self.db):
                     params = dict(resolve_callables(params))
                     return await self.acreate(**params), True
             except IntegrityError:
@@ -1399,6 +1497,7 @@ class QuerySet(AltersData):
     update_or_create.alters_data = True
 
     async def aupdate_or_create(self, defaults=None, create_defaults=None, **kwargs):
+        self._for_write = True
         if not _use_native_async(self.db):
             return await sync_to_async(self.update_or_create)(
                 defaults=defaults,
@@ -1408,8 +1507,7 @@ class QuerySet(AltersData):
         update_defaults = defaults or {}
         if create_defaults is None:
             create_defaults = update_defaults
-        self._for_write = True
-        async with transaction._async_atomic(using=self.db):
+        async with transaction.atomic(using=self.db):
             obj, created = await self.select_for_update().aget_or_create(
                 create_defaults, **kwargs
             )
@@ -1597,13 +1695,22 @@ class QuerySet(AltersData):
         def get_obj(obj):
             return obj
 
+        selected_fields = tuple(
+            self.query.selected
+            or (
+                *self.query.extra_select,
+                *self.query.values_select,
+                *self.query.annotation_select,
+            )
+        )
+
         if issubclass(self._iterable_class, ModelIterable):
             # Raise an AttributeError if field_name is deferred.
             get_key = operator.attrgetter(field_name)
 
         elif issubclass(self._iterable_class, ValuesIterable):
             if field_name not in self.query.values_select:
-                qs = qs.values(field_name, *self.query.values_select)
+                qs = qs.values(field_name, *selected_fields)
 
                 def get_obj(obj):  # noqa: F811
                     # We can safely mutate the dictionaries returned by
@@ -1616,16 +1723,16 @@ class QuerySet(AltersData):
 
         elif issubclass(self._iterable_class, ValuesListIterable):
             try:
-                field_index = self.query.values_select.index(field_name)
+                field_index = selected_fields.index(field_name)
             except ValueError:
-                # field_name is missing from values_select, so add it.
+                # field_name isn't selected, so add it.
                 field_index = 0
                 if issubclass(self._iterable_class, NamedValuesListIterable):
                     kwargs = {"named": True}
                 else:
                     kwargs = {}
                     get_obj = operator.itemgetter(slice(1, None))
-                qs = qs.values_list(field_name, *self.query.values_select, **kwargs)
+                qs = qs.values_list(field_name, *selected_fields, **kwargs)
 
             get_key = operator.itemgetter(field_index)
 
@@ -1635,7 +1742,7 @@ class QuerySet(AltersData):
                 get_key = get_obj
             else:
                 # Transform it back into a non-flat values_list().
-                qs = qs.values_list(field_name, *self.query.values_select)
+                qs = qs.values_list(field_name, *selected_fields)
                 get_key = operator.itemgetter(0)
                 get_obj = operator.itemgetter(1)
 
@@ -1738,7 +1845,9 @@ class QuerySet(AltersData):
     delete.queryset_only = True
 
     async def adelete(self):
-        if not _use_native_async(self.db):
+        del_query = self._chain()
+        del_query._for_write = True
+        if not _use_native_async(del_query.db):
             return await sync_to_async(self.delete)()
         self._not_support_combined_queries("delete")
         if self.query.is_sliced:
@@ -1748,8 +1857,6 @@ class QuerySet(AltersData):
         if self._fields is not None:
             raise TypeError("Cannot call delete() after .values() or .values_list()")
 
-        del_query = self._chain()
-        del_query._for_write = True
         del_query.query.select_for_update = False
         del_query.query.select_related = False
         del_query.query.clear_ordering(force=True)
@@ -1833,11 +1940,12 @@ class QuerySet(AltersData):
     update.alters_data = True
 
     async def aupdate(self, **kwargs):
-        db = self.db
-        if not _use_native_async(db):
+        self._for_write = True
+        if not _use_native_async(self.db):
             return await sync_to_async(self.update)(**kwargs)
         query = self._chain_update_query(kwargs)
-        rows = await query.get_compiler(db).aexecute_sql(ROW_COUNT)
+        async with transaction._amark_for_rollback_on_error(using=self.db):
+            rows = await query.get_compiler(self.db).aexecute_sql(ROW_COUNT)
         self._result_cache = None
         return rows
 
@@ -1902,6 +2010,15 @@ class QuerySet(AltersData):
         Return True if the QuerySet contains the provided obj,
         False otherwise.
         """
+        if (found := self._contains_without_query(obj)) is not None:
+            return found
+        return self.filter(pk=obj.pk).exists()
+
+    def _contains_without_query(self, obj):
+        """
+        Validate the argument of contains() and return the answer when it is
+        known without a query, or None.
+        """
         self._not_support_combined_queries("contains")
         if self._fields is not None:
             raise TypeError(
@@ -1913,13 +2030,17 @@ class QuerySet(AltersData):
         except AttributeError:
             raise TypeError("'obj' must be a model instance.")
         if not obj._is_pk_set():
-            raise ValueError("QuerySet.contains() cannot be used on unsaved objects.")
+            raise ValueError(
+                "QuerySet.contains() cannot be used on objects without a primary key."
+            )
         if self._result_cache is not None:
             return obj in self._result_cache
-        return self.filter(pk=obj.pk).exists()
+        return None
 
     async def acontains(self, obj):
-        return await sync_to_async(self.contains)(obj=obj)
+        if (found := self._contains_without_query(obj)) is not None:
+            return found
+        return await self.filter(pk=obj.pk).aexists()
 
     def _prefetch_related_objects(self):
         # This method can only be called once the result cache has been filled.
@@ -1941,7 +2062,9 @@ class QuerySet(AltersData):
         return self.query.explain(using=self.db, format=format, **options)
 
     async def aexplain(self, *, format=None, **options):
-        return await sync_to_async(self.explain)(format=format, **options)
+        if not _use_native_async(self.db):
+            return await sync_to_async(self.explain)(format=format, **options)
+        return await self.query.aexplain(using=self.db, format=format, **options)
 
     ##################################################
     # PUBLIC METHODS THAT RETURN A QUERYSET SUBCLASS #
@@ -1964,10 +2087,10 @@ class QuerySet(AltersData):
     def _values(self, *fields, **expressions):
         clone = self._chain()
         if expressions:
-            # RemovedInDjango70Warning: When the deprecation ends, deindent as:
+            # RemovedInDjango2028Warning: When the deprecation ends, deindent:
             # clone = clone.annotate(**expressions)
             with warnings.catch_warnings(
-                action="ignore", category=RemovedInDjango70Warning
+                action="ignore", category=RemovedInDjango2028Warning
             ):
                 clone = clone.annotate(**expressions)
         clone._fields = fields
@@ -1990,8 +2113,8 @@ class QuerySet(AltersData):
                     "field."
                 )
             elif not fields:
-                # RemovedInDjango70Warning: When the deprecation ends, replace
-                # with:
+                # RemovedInDjango2028Warning: When the deprecation ends,
+                # replace with:
                 # raise TypeError(
                 #     "'flat' is not valid when values_list is called with no "
                 #     "fields."
@@ -2000,7 +2123,7 @@ class QuerySet(AltersData):
                     "Calling values_list() with no field name and flat=True "
                     "is deprecated. Pass an explicit field name instead, like "
                     "'pk'.",
-                    RemovedInDjango70Warning,
+                    RemovedInDjango2028Warning,
                 )
                 fields = [self.model._meta.concrete_fields[0].attname]
 
@@ -2208,6 +2331,7 @@ class QuerySet(AltersData):
         Return a new QuerySet instance that will select objects with a
         FOR UPDATE lock.
         """
+        self._not_support_combined_queries("select_for_update")
         if nowait and skip_locked:
             raise ValueError("The nowait option cannot be used with skip_locked.")
         obj = self._chain()
@@ -2240,13 +2364,13 @@ class QuerySet(AltersData):
         elif fields:
             obj.query.add_select_related(fields)
         else:
-            # RemovedInDjango70Warning: when the deprecation ends, raise a
+            # RemovedInDjango2028Warning: when the deprecation ends, raise a
             # TypeError instead.
-            warnings.warn(
+            warn_about_external_use(
                 "Calling select_related() with no arguments is deprecated. "
                 "Specify the fields to fetch instead.",
-                category=RemovedInDjango70Warning,
-                skip_file_prefixes=django_file_prefixes(),
+                category=RemovedInDjango2028Warning,
+                skip_name_prefixes=("django.db.models",),
             )
             obj.query.select_related = True
         return obj
@@ -2491,7 +2615,7 @@ class QuerySet(AltersData):
             return False
         opts = self.model._meta
         pk_fields = {f.attname for f in opts.pk_fields}
-        ordering_fields = set()
+        candidate_fields = set()
         for part in ordering:
             # Search for single field providing a total ordering.
             field_name = None
@@ -2501,7 +2625,17 @@ class QuerySet(AltersData):
                 field_name = part.name
             elif isinstance(part, OrderBy) and isinstance(part.expression, F):
                 field_name = part.expression.name
-            if field_name:
+            if annotation_col := self.query.annotations.get(field_name):
+                if isinstance(annotation_col, Col):
+                    if annotation_col.alias == self.query.base_table:
+                        candidate_fields.add(annotation_col.target)
+                elif isinstance(annotation_col, ColPairs):
+                    candidate_fields |= {
+                        c.target
+                        for c in annotation_col.get_cols()
+                        if c.alias == self.query.base_table
+                    }
+            elif field_name:
                 if field_name == "pk":
                     return True
                 # Normalize attname references by using get_field().
@@ -2511,18 +2645,21 @@ class QuerySet(AltersData):
                     # Could be "?" for random ordering or a related field
                     # lookup. Skip this part of introspection for now.
                     continue
-                # Ordering by a related field name orders by the referenced
-                # model's ordering. Skip this part of introspection for now.
-                if field.remote_field and field_name == field.name:
-                    continue
-                if field.attname in pk_fields and len(pk_fields) == 1:
-                    return True
-                if field.unique and not field.null:
-                    return True
-                ordering_fields.add(field.attname)
+                else:
+                    # Ordering by a related field name orders by the referenced
+                    # model's ordering. Skip this introspection for now.
+                    if field.remote_field and field_name == field.name:
+                        continue
+                    candidate_fields.add(field)
+
+        candidate_attnames = set()
+        for field in candidate_fields:
+            if field.unique and not field.null:
+                return True
+            candidate_attnames.add(field.attname)
 
         # Account for members of a CompositePrimaryKey.
-        if ordering_fields.issuperset(pk_fields):
+        if candidate_attnames.issuperset(pk_fields):
             return True
         # No single total ordering field, try unique_together and total
         # unique constraints.
@@ -2540,7 +2677,7 @@ class QuerySet(AltersData):
             # cannot ensure total ordering.
             if any(field.null for field in fields):
                 continue
-            if ordering_fields.issuperset(field.attname for field in fields):
+            if candidate_attnames.issuperset(field.attname for field in fields):
                 return True
 
         return False
@@ -2982,6 +3119,15 @@ class RawQuerySet:
         if self._prefetch_related_lookups and not self._prefetch_done:
             self._prefetch_related_objects()
 
+    async def _afetch_all(self):
+        if self._result_cache is None:
+            self._result_cache = [obj async for obj in RawModelIterable(self)]
+        if self._prefetch_related_lookups and not self._prefetch_done:
+            await aprefetch_related_objects(
+                self._result_cache, *self._prefetch_related_lookups
+            )
+            self._prefetch_done = True
+
     def __len__(self):
         self._fetch_all()
         return len(self._result_cache)
@@ -2998,7 +3144,10 @@ class RawQuerySet:
         # Remember, __aiter__ itself is synchronous, it's the thing it returns
         # that is async!
         async def generator():
-            await sync_to_async(self._fetch_all)()
+            if _use_native_async(self.db):
+                await self._afetch_all()
+            else:
+                await sync_to_async(self._fetch_all)()
             for item in self._result_cache:
                 yield item
 
@@ -3302,7 +3451,14 @@ async def aprefetch_related_objects(model_instances, *related_lookups):
     if not model_instances:
         return
 
-    if not _use_native_async(model_instances[0]._state.db):
+    first_obj = next(iter(model_instances))
+    state = getattr(first_obj, "_state", None)
+    if state is None:
+        # Rows from values() or values_list(). The plan skips them.
+        db = DEFAULT_DB_ALIAS
+    else:
+        db = state.db or router.db_for_read(type(first_obj), instance=first_obj)
+    if not _use_native_async(db):
         await sync_to_async(prefetch_related_objects)(model_instances, *related_lookups)
         return
 
@@ -3337,6 +3493,7 @@ async def _aprefetch_level(nodes, waiting, leaves):
         if node.waits():
             waiting.append(node)
             continue
+        await node.aprepare()
         related_objects = node.plan()
         if node.queryset is not None:
             fetching.append(node)
@@ -3364,6 +3521,23 @@ async def _aprefetch_level(nodes, waiting, leaves):
     return next_nodes, next_leaves
 
 
+class _PrefetchQuerysets:
+    """
+    The querysets of one prefetch level that run one by one, each with its own
+    prefetch_related() lookups. A GenericForeignKey has one per content type.
+    """
+
+    def __init__(self, querysets):
+        self.querysets = querysets
+
+    def __iter__(self):
+        return chain.from_iterable(self.querysets)
+
+    async def _afetch_all(self):
+        for queryset in self.querysets:
+            await queryset._afetch_all()
+
+
 class _PrefetchBatch:
     """
     The prefetch querysets of one tree level. The constructor sends one
@@ -3375,6 +3549,9 @@ class _PrefetchBatch:
         self.alone = []
         for node in nodes:
             queryset = node.queryset
+            if isinstance(queryset, _PrefetchQuerysets):
+                self.alone.append(queryset)
+                continue
             if not isinstance(queryset, QuerySet) or queryset._result_cache is not None:
                 # A list, or a queryset that the prefetcher evaluated.
                 continue
@@ -3473,6 +3650,19 @@ class _PrefetchNode:
             hasattr(type(attr), "get_prefetch_querysets")
             or hasattr(type(attr), "related_manager_cls")
         )
+
+    async def aprepare(self):
+        """
+        Let the descriptor at this level load what plan() reads, for example
+        content types, so that plan() runs no query.
+        """
+        if not self.obj_list:
+            return
+        through_attr = self.lead.prefetch_through.split(LOOKUP_SEP)[self.level]
+        attr = getattr(next(iter(self.obj_list)).__class__, through_attr, None)
+        aprepare = getattr(attr, "_aprepare_prefetch", None)
+        if aprepare is not None:
+            await aprepare(self.obj_list, self.lead.get_current_querysets(self.level))
 
     def plan(self):
         """
@@ -3650,8 +3840,13 @@ def get_prefetcher(instance, through_attr, to_attr):
 
     def is_to_attr_fetched(model, to_attr):
         # Special case cached_property instances because hasattr() triggers
-        # attribute computation and assignment.
-        if isinstance(getattr(model, to_attr, None), cached_property):
+        # attribute computation and assignment. Django's cached_property
+        # isn't a subclass of functools.cached_property.
+        # RemovedInDjango2029Warning: When the deprecation ends, remove
+        # functional.cached_property.
+        if isinstance(
+            getattr(model, to_attr, None), (cached_property, functional.cached_property)
+        ):
 
             def has_cached_property(instance):
                 return to_attr in instance.__dict__
@@ -3877,6 +4072,11 @@ class RelatedPopulator:
             )
 
         self.model_cls = klass_info["model"]
+        # RemovedInDjango2028Warning: When the deprecation ends, remove this
+        # assignment and call
+        # self.model_cls.from_db(..., fetch_mode=fetch_mode) directly in
+        # populate().
+        self.from_db = _get_from_db(self.model_cls, fetch_mode)
         # A primary key must have all of its constituents not-NULL as
         # NULL != NULL and thus NULL cannot be referenced through a foreign
         # relationship. Therefore checking for a single member of the primary
@@ -3885,6 +4085,7 @@ class RelatedPopulator:
         self.related_populators = get_related_populators(
             klass_info, select, self.db, fetch_mode
         )
+        self.peers = []
         self.local_setter = klass_info["local_setter"]
         self.remote_setter = klass_info["remote_setter"]
 
@@ -3896,12 +4097,14 @@ class RelatedPopulator:
         if obj_data[self.pk_idx] is None:
             obj = None
         else:
-            obj = self.model_cls.from_db(
+            obj = self.from_db(
                 self.db,
                 self.init_list,
                 obj_data,
-                fetch_mode=self.fetch_mode,
             )
+            if self.fetch_mode.track_peers:
+                self.peers.append(weak_ref(obj))
+                obj._state.peers = self.peers
             for rel_iter in self.related_populators:
                 rel_iter.populate(row, obj)
         self.local_setter(from_obj, obj)

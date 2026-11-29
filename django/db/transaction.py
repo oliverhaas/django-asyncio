@@ -1,5 +1,7 @@
 import warnings
-from contextlib import ContextDecorator, contextmanager
+from contextlib import ContextDecorator, asynccontextmanager, contextmanager
+from functools import wraps
+from inspect import iscoroutinefunction
 
 from asgiref.sync import sync_to_async
 
@@ -10,7 +12,8 @@ from django.db import (
     ProgrammingError,
     connections,
 )
-from django.utils.deprecation import RemovedInDjango70Warning, django_file_prefixes
+from django.utils.deprecation import RemovedInDjango2028Warning
+from django.utils.warnings import django_file_prefixes
 
 
 class TransactionManagementError(ProgrammingError):
@@ -63,7 +66,7 @@ def rollback(using=None):
 def savepoint(using=None):
     warnings.warn(
         "savepoint() is deprecated. Use savepoint_create() instead.",
-        category=RemovedInDjango70Warning,
+        category=RemovedInDjango2028Warning,
         skip_file_prefixes=django_file_prefixes(),
     )
     return savepoint_create(using=using)
@@ -150,6 +153,13 @@ def mark_for_rollback_on_error(using=None):
         raise
 
 
+@asynccontextmanager
+async def _amark_for_rollback_on_error(using=None):
+    """mark_for_rollback_on_error() for the native async write paths."""
+    with mark_for_rollback_on_error(using):
+        yield
+
+
 def on_commit(func, using=None, robust=False):
     """
     Register `func` to be called when the current transaction is committed.
@@ -202,7 +212,17 @@ class Atomic(ContextDecorator):
         self.savepoint = savepoint
         self.durable = durable
         self._from_testcase = False
-        self._async_native = False
+
+    def __call__(self, func):
+        if not iscoroutinefunction(func):
+            return super().__call__(func)
+
+        @wraps(func)
+        async def inner(*args, **kwargs):
+            async with self._recreate_cm():
+                return await func(*args, **kwargs)
+
+        return inner
 
     def __enter__(self):
         connection = get_connection(self.using)
@@ -343,9 +363,9 @@ class Atomic(ContextDecorator):
         # Off the native path (non-async backend, or running under
         # async_to_sync such as in a TestCase or a sync caller), the block's
         # ORM runs on the sync connection via sync_to_async, so drive the sync
-        # transaction in the parent thread. Remember the choice for __aexit__.
-        self._async_native = _use_native_async(self.using or DEFAULT_DB_ALIAS)
-        if not self._async_native:
+        # transaction in the parent thread. __aexit__() makes the same choice
+        # again, so concurrent entries of one instance don't share it.
+        if not _use_native_async(self.using or DEFAULT_DB_ALIAS):
             return await sync_to_async(self.__enter__)()
 
         connection = get_connection(self.using)
@@ -381,7 +401,9 @@ class Atomic(ContextDecorator):
             connection.atomic_blocks.append(self)
 
     async def __aexit__(self, exc_type, exc_value, traceback):
-        if not self._async_native:
+        from django.db.models.query import _use_native_async
+
+        if not _use_native_async(self.using or DEFAULT_DB_ALIAS):
             return await sync_to_async(self.__exit__)(exc_type, exc_value, traceback)
 
         connection = get_connection(self.using)
@@ -459,10 +481,24 @@ def atomic(using=None, savepoint=True, durable=False):
 
 def _non_atomic_requests(view, using):
     try:
-        view._non_atomic_requests.add(using)
+        databases = view._non_atomic_requests | {using}
     except AttributeError:
-        view._non_atomic_requests = {using}
-    return view
+        databases = {using}
+
+    if iscoroutinefunction(view):
+
+        @wraps(view)
+        async def wrapper(*args, **kwargs):
+            return await view(*args, **kwargs)
+
+    else:
+
+        @wraps(view)
+        def wrapper(*args, **kwargs):
+            return view(*args, **kwargs)
+
+    wrapper._non_atomic_requests = databases
+    return wrapper
 
 
 def non_atomic_requests(using=None):

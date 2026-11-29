@@ -14,7 +14,7 @@ class WSGITest(SimpleTestCase):
 
     def setUp(self):
         request_started.disconnect(close_old_connections)
-        self.addCleanup(request_started.connect, close_old_connections)
+        self.addCleanup(request_started.connect, close_old_connections, run_async=False)
 
     def test_get_wsgi_application(self):
         """

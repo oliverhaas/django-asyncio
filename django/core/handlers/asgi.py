@@ -5,6 +5,7 @@ import tempfile
 import traceback
 from collections import defaultdict
 from contextlib import aclosing, closing
+from functools import cached_property
 
 from asgiref.sync import SyncToAsync, ThreadSensitiveContext, sync_to_async
 
@@ -12,6 +13,7 @@ from django.conf import settings
 from django.core import signals
 from django.core.exceptions import RequestAborted, RequestDataTooBig
 from django.core.handlers import base
+from django.db.utils import request_async_connections
 from django.http import (
     FileResponse,
     HttpRequest,
@@ -22,7 +24,7 @@ from django.http import (
     parse_cookie,
 )
 from django.urls import set_script_prefix
-from django.utils.functional import cached_property
+from django.utils.version import PY314
 
 logger = logging.getLogger("django.request")
 
@@ -169,14 +171,18 @@ class ASGIHandler(base.BaseHandler):
                 "Django can only handle ASGI/HTTP connections, not %s." % scope["type"]
             )
 
-        if settings.ASGI_THREAD_SENSITIVE:
-            async with ThreadSensitiveContext():
+        token = request_async_connections.set([])
+        try:
+            if settings.ASGI_THREAD_SENSITIVE:
+                async with ThreadSensitiveContext():
+                    await self.handle(scope, receive, send)
+            else:
+                # Skipping the ThreadSensitiveContext is safe for stacks that
+                # never call sync_to_async(thread_sensitive=True). Avoids one
+                # context manager (with two awaits) per request.
                 await self.handle(scope, receive, send)
-        else:
-            # Skipping the ThreadSensitiveContext is safe for stacks that
-            # never call sync_to_async(thread_sensitive=True). Avoids one
-            # context manager (with two awaits) per request.
-            await self.handle(scope, receive, send)
+        finally:
+            request_async_connections.reset(token)
 
     async def handle(self, scope, receive, send):
         """
@@ -211,9 +217,16 @@ class ASGIHandler(base.BaseHandler):
             try:
                 try:
                     async with asyncio.TaskGroup() as tg:
-                        tg.create_task(self.listen_for_disconnect(receive))
-                        response = await self.run_get_response(request)
-                        await self.send_response(response, send)
+                        # A fast sync view on Python 3.14+ never yields, so the
+                        # listener starts eagerly to see a queued disconnect.
+                        coro = self.listen_for_disconnect(receive)
+                        if PY314:
+                            listener = tg.create_task(coro, eager_start=True)
+                        else:
+                            listener = tg.create_task(coro)
+                        if not listener.done():
+                            response = await self.run_get_response(request)
+                            await self.send_response(response, send)
                         raise RequestProcessed
                 except* (RequestProcessed, RequestAborted):
                     pass

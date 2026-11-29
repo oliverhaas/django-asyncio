@@ -7,8 +7,8 @@ Requires psycopg2 >= 2.9.9 or psycopg >= 3.1.12
 import asyncio
 import threading
 import warnings
-from contextlib import contextmanager
-from functools import lru_cache
+from contextlib import asynccontextmanager, contextmanager
+from functools import cached_property, lru_cache
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
@@ -20,7 +20,6 @@ from django.db.backends.utils import (
 )
 from django.db.backends.utils import CursorDebugWrapper as BaseCursorDebugWrapper
 from django.utils.asyncio import async_unsafe
-from django.utils.functional import cached_property
 from django.utils.safestring import SafeString
 from django.utils.version import get_version_tuple
 
@@ -233,7 +232,7 @@ class DatabaseWrapper(BaseDatabaseWrapper):
                 **pool_options,
             )
             # setdefault() ensures that multiple threads don't set this in
-            # parallel. Since we do not open the pool during it's init above,
+            # parallel. Since we do not open the pool during its init above,
             # this means that at worst during startup multiple threads generate
             # pool objects and the first to set it wins.
             self._connection_pools.setdefault(self.alias, pool)
@@ -615,6 +614,9 @@ class DatabaseWrapper(BaseDatabaseWrapper):
 
     @cached_property
     def pg_version(self):
+        # Set by aget_new_connection(): async code can't open a sync cursor.
+        if self._pg_version is not None:
+            return self._pg_version
         with self.temporary_connection():
             return self.connection.info.server_version
 
@@ -667,7 +669,12 @@ class DatabaseWrapper(BaseDatabaseWrapper):
         else:
             connection = await self.Database.AsyncConnection.connect(**conn_params)
         if set_isolation_level:
-            await connection.set_isolation_level(self.isolation_level)
+            try:
+                await connection.set_isolation_level(self.isolation_level)
+            except BaseException:
+                await self._aclose_connection(connection)
+                raise
+        self._pg_version = connection.info.server_version
         return connection
 
     async def aensure_timezone(self):
@@ -688,9 +695,11 @@ class DatabaseWrapper(BaseDatabaseWrapper):
 
     async def _aconfigure_role(self, connection):
         if new_role := self.settings_dict["OPTIONS"].get("assume_role"):
+            # Compose client-side: ops.compose_sql() opens a sync cursor.
             async with connection.cursor() as cursor:
-                sql_text = self.ops.compose_sql("SET ROLE %s", [new_role])
-                await cursor.execute(sql_text)
+                await cursor.execute(
+                    sql.SQL("SET ROLE {}").format(sql.Literal(new_role))
+                )
             return True
         return False
 
@@ -710,12 +719,19 @@ class DatabaseWrapper(BaseDatabaseWrapper):
                 else:
                     return await self.async_connection.close()
 
-    async def ainit_connection_state(self):
-        await super().ainit_connection_state()
-        if self.async_connection is not None and not self.async_pool:
-            commit = await self._aconfigure_connection(self.async_connection)
-            if commit and not await self.aget_autocommit():
-                await self.async_connection.commit()
+    async def _aclose_connection(self, connection):
+        if self.async_pool:
+            # The pool discards or resets the connection.
+            await connection._pool.putconn(connection)
+        else:
+            await connection.close()
+
+    async def ainit_connection_state(self, connection):
+        await super().ainit_connection_state(connection)
+        if not self.async_pool:
+            commit = await self._aconfigure_connection(connection)
+            if commit and not self.autocommit:
+                await connection.commit()
 
     def acreate_cursor(self, name=None):
         if name:
@@ -760,9 +776,11 @@ class DatabaseWrapper(BaseDatabaseWrapper):
             )
         )
 
-    async def _aset_autocommit(self, autocommit):
+    async def _aset_autocommit(self, autocommit, connection=None):
+        if connection is None:
+            connection = self.async_connection
         with self.wrap_database_errors:
-            await self.async_connection.set_autocommit(autocommit)
+            await connection.set_autocommit(autocommit)
 
     async def ais_usable(self):
         if self.async_connection is None:
@@ -856,11 +874,13 @@ if is_psycopg3:
         """
 
     class AsyncCursorDebugWrapper(BaseAsyncCursorDebugWrapper):
+        @asynccontextmanager
         async def copy(self, statement):
+            # Log the statement on entry, like CursorDebugWrapper.copy().
             async with self.debug_sql(statement):
-                async with self.cursor.copy(statement) as copy:
-                    async for row in copy:
-                        yield row
+                copy_manager = self.cursor.copy(statement)
+            async with copy_manager as copy:
+                yield copy
 
 else:
     Cursor = psycopg2.extensions.cursor

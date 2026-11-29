@@ -2,7 +2,6 @@ import copy
 import inspect
 import warnings
 from collections import defaultdict
-from contextlib import nullcontext
 from functools import partialmethod
 from itertools import chain
 
@@ -29,7 +28,14 @@ from django.db import (
     router,
     transaction,
 )
-from django.db.models import NOT_PROVIDED, ExpressionWrapper, IntegerField, Max, Value
+from django.db.models import (
+    NOT_PROVIDED,
+    Expression,
+    ExpressionWrapper,
+    IntegerField,
+    Max,
+    Value,
+)
 from django.db.models.constants import LOOKUP_SEP
 from django.db.models.deletion import CASCADE, DO_NOTHING, Collector, DatabaseOnDelete
 from django.db.models.expressions import DatabaseDefault
@@ -641,10 +647,9 @@ class Model(AltersData, metaclass=ModelBase):
             return NotImplemented
         if self._meta.concrete_model != other._meta.concrete_model:
             return False
-        my_pk = self.pk
-        if my_pk is None:
+        if not self._is_pk_set():
             return self is other
-        return my_pk == other.pk
+        return self.pk == other.pk
 
     def __hash__(self):
         if not self._is_pk_set():
@@ -710,9 +715,17 @@ class Model(AltersData, metaclass=ModelBase):
 
     def _is_pk_set(self, meta=None):
         pk_val = self._get_pk_val(meta)
+
+        def _is_unset(value):
+            return (
+                value is None
+                # Empty value when db_default is used.
+                or isinstance(value, DatabaseDefault)
+            )
+
         return not (
-            pk_val is None
-            or (isinstance(pk_val, tuple) and any(f is None for f in pk_val))
+            _is_unset(pk_val)
+            or (isinstance(pk_val, tuple) and any(_is_unset(f) for f in pk_val))
         )
 
     def get_deferred_fields(self):
@@ -1021,13 +1034,11 @@ class Model(AltersData, metaclass=ModelBase):
                 using=using,
                 update_fields=update_fields,
             )
-        # A transaction is only needed for multi-table inheritance, which
-        # spans the parent tables and must be atomic. A single-table save is
-        # one statement, so no enclosing transaction is required.
+        # A transaction isn't needed if one query is issued.
         if meta.parents:
             cm = transaction.atomic(using=using, savepoint=False)
         else:
-            cm = nullcontext()
+            cm = transaction._amark_for_rollback_on_error(using=using)
         async with cm:
             parent_inserted = False
             if not raw:
@@ -1117,7 +1128,9 @@ class Model(AltersData, metaclass=ModelBase):
                 for f in non_pks_non_generated
                 if f.name in update_fields or f.attname in update_fields
             ]
-        if not self._is_pk_set(meta):
+        if not self._is_pk_set(meta) and not isinstance(
+            getattr(self, meta.pk.attname), DatabaseDefault
+        ):
             pk_val = meta.pk.get_pk_value_on_save(self)
             setattr(self, meta.pk.attname, pk_val)
         pk_set = self._is_pk_set(meta)
@@ -1175,6 +1188,21 @@ class Model(AltersData, metaclass=ModelBase):
                     "Save with update_fields did not affect any rows."
                 )
         if not updated:
+            if meta.order_with_respect_to:
+                field = meta.order_with_respect_to
+                filter_args = field.get_filter_kwargs_for_object(self)
+                self._order = (
+                    await cls._base_manager.using(using)
+                    .filter(**filter_args)
+                    .aaggregate(
+                        _order__max=Coalesce(
+                            ExpressionWrapper(
+                                Max("_order") + Value(1), output_field=IntegerField()
+                            ),
+                            Value(0),
+                        ),
+                    )
+                )["_order__max"]
             insert_fields = [
                 f
                 for f in meta.local_concrete_fields
@@ -1409,7 +1437,9 @@ class Model(AltersData, metaclass=ModelBase):
                 if f.name in update_fields or f.attname in update_fields
             ]
 
-        if not self._is_pk_set(meta):
+        if not self._is_pk_set(meta) and not isinstance(
+            getattr(self, meta.pk.attname), DatabaseDefault
+        ):
             pk_val = meta.pk.get_pk_value_on_save(self)
             setattr(self, meta.pk.attname, pk_val)
         pk_set = self._is_pk_set(meta)
@@ -1608,7 +1638,9 @@ class Model(AltersData, metaclass=ModelBase):
                         "%s() prohibited to prevent data loss due to unsaved "
                         "related object '%s'." % (operation_name, field.name)
                     )
-                elif getattr(self, field.attname) in field.empty_values:
+                if (
+                    field_val := getattr(self, field.attname)
+                ) in field.empty_values or isinstance(field_val, Expression):
                     # Set related object if it has been saved after an
                     # assignment.
                     setattr(self, field.name, obj)
@@ -1879,9 +1911,16 @@ class Model(AltersData, metaclass=ModelBase):
                 f = self._meta.get_field(field_name)
                 lookup_value = getattr(self, f.attname)
                 # TODO: Handle multiple backends with different feature flags.
-                if lookup_value is None or (
-                    lookup_value == ""
-                    and connection.features.interprets_empty_strings_as_nulls
+                if (
+                    lookup_value is None
+                    or (
+                        lookup_value == ""
+                        and connection.features.interprets_empty_strings_as_nulls
+                    )
+                    or (
+                        isinstance(lookup_value, DatabaseDefault)
+                        and not isinstance(lookup_value.expression, Value)
+                    )
                 ):
                     # no value, skip the lookup
                     continue
@@ -1921,7 +1960,7 @@ class Model(AltersData, metaclass=ModelBase):
         for model_class, lookup_type, field, unique_for in date_checks:
             lookup_kwargs = {}
             # there's a ticket to add a date lookup, we can remove this special
-            # case if that makes it's way in
+            # case if that makes its way in
             date = getattr(self, unique_for)
             if date is None:
                 continue
@@ -2801,6 +2840,7 @@ class Model(AltersData, metaclass=ModelBase):
     def _check_related_fields(cls):
         has_db_variant = False
         has_python_variant = False
+        hint = None
         for rel in cls._meta.get_fields():
             if rel.related_model:
                 if not (on_delete := getattr(rel.remote_field, "on_delete", None)):
@@ -2809,12 +2849,18 @@ class Model(AltersData, metaclass=ModelBase):
                     has_db_variant = True
                 elif on_delete != DO_NOTHING:
                     has_python_variant = True
+                elif hasattr(rel, "bulk_related_objects"):
+                    # Generic relations use Python-level cascading despite
+                    # on_delete=DO_NOTHING.
+                    has_python_variant = True
+                    hint = "Generic relations use Python-level cascading."
                 if has_db_variant and has_python_variant:
                     return [
                         checks.Error(
                             "The model cannot have related fields with both "
                             "database-level and Python-level on_delete variants.",
                             obj=cls,
+                            hint=hint,
                             id="models.E050",
                         )
                     ]

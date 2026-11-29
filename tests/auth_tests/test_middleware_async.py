@@ -1,4 +1,8 @@
-from asgiref.sync import iscoroutinefunction
+from io import BytesIO
+from types import SimpleNamespace
+from unittest import mock
+
+from asgiref.sync import SyncToAsync, iscoroutinefunction
 
 from django.conf import settings
 from django.contrib.auth.middleware import (
@@ -7,6 +11,7 @@ from django.contrib.auth.middleware import (
 )
 from django.contrib.auth.models import User
 from django.core.exceptions import ImproperlyConfigured
+from django.core.handlers.rsgi import RSGIHandler, RSGIRequest
 from django.http import HttpResponse
 from django.test import (
     AsyncRequestFactory,
@@ -90,6 +95,18 @@ class TestRemoteUserMiddlewareAsync(TestCase):
         )
         self.assertEqual(response.context["user"].username, "knownuser")
 
+    async def test_remote_user_header_authenticates_rsgi_request(self):
+        await User.objects.acreate(username="knownuser")
+        scope = SimpleNamespace(
+            method="GET",
+            path="/remote_user/",
+            query_string="",
+            headers={"host": "testserver", "remote-user": "knownuser"},
+        )
+        request = RSGIRequest(scope, BytesIO())
+        response = await RSGIHandler().get_response_async(request)
+        self.assertContains(response, "knownuser")
+
     async def test_no_remote_user_header_anonymous(self):
         response = await self.async_client.get("/remote_user/")
         self.assertTrue(response.context["user"].is_anonymous)
@@ -149,6 +166,27 @@ class TestLoginRequiredMiddlewareAsync(TestCase):
         await self.async_client.aforce_login(self.user)
         response = await self.async_client.get("/protected_view/")
         self.assertEqual(response.status_code, 200)
+
+    async def test_protected_view_checks_the_user_natively(self):
+        await self.async_client.aforce_login(self.user)
+        calls = []
+        original = SyncToAsync.__call__
+
+        async def tracking(self, *args, **kwargs):
+            calls.append(self.func)
+            return await original(self, *args, **kwargs)
+
+        with mock.patch.object(SyncToAsync, "__call__", tracking):
+            response = await self.async_client.get("/protected_view/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [
+                func
+                for func in calls
+                if isinstance(getattr(func, "__self__", None), LoginRequiredMiddleware)
+            ],
+            [],
+        )
 
     def test_async_get_response_marks_coroutine(self):
         # No process_request/process_response, but the hybrid scaffolding still

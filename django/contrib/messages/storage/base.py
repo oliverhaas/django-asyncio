@@ -141,13 +141,8 @@ class BaseStorage:
 
     async def aupdate(self, response):
         """
-        Async-native counterpart of ``update``. Default implementation just
-        calls the sync ``update`` because the built-in storages (cookie,
-        session, fallback) only mutate in-memory state or cookies. Session
-        I/O is deferred to ``SessionMiddleware.aprocess_response``. Storages
-        that genuinely block (custom database-backed implementations) can
-        override this to do their own awaitable work and avoid the
-        ``sync_to_async`` fallback in ``MessageMiddleware._aprocess_response``.
+        Async counterpart of update(). A storage whose update() does blocking
+        I/O overrides it.
         """
         return self.update(response)
 

@@ -5,16 +5,16 @@
 # Emin Mastizada <emin@linux.com>, 2016
 # Konul Allahverdiyeva <english.koni@gmail.com>, 2016
 # Nicat Məmmədov <n1c4t97@gmail.com>, 2022
-# Nijat Mammadov, 2024-2025
+# Nijat Mammadov, 2024-2026
 # Sevdimali <sevdimaliisayev@mail.ru>, 2024
 # Zulfugar Ismayilzadeh <zulfuqar.ismayilzada@gmail.com>, 2017
 msgid ""
 msgstr ""
 "Project-Id-Version: django\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2025-09-17 18:23-0300\n"
-"PO-Revision-Date: 2025-12-03 07:05+0000\n"
-"Last-Translator: Nijat Mammadov, 2024-2025\n"
+"POT-Creation-Date: 2026-07-22 16:14-0400\n"
+"PO-Revision-Date: 2026-11-18 06:49+0000\n"
+"Last-Translator: Nijat Mammadov, 2024-2026\n"
 "Language-Team: Azerbaijani (http://app.transifex.com/django/django/language/"
 "az/)\n"
 "MIME-Version: 1.0\n"
@@ -131,10 +131,10 @@ msgid "change message"
 msgstr "dəyişmə mesajı"
 
 msgid "log entry"
-msgstr "loq yazısı"
+msgstr "jurnal qeydi"
 
 msgid "log entries"
-msgstr "loq yazıları"
+msgstr "jurnal qeydləri"
 
 #, python-format
 msgid "Added “%(object)s”."
@@ -184,8 +184,13 @@ msgstr ""
 "Birdən çox seçmək üçün “Control” və ya Mac üçün “Command” düyməsini basılı "
 "tutun."
 
+#, python-brace-format
 msgid "Select this object for an action - {}"
 msgstr "Əməliyyat üçün bu obyekti seçin - {}"
+
+#, python-format
+msgid "The app \"%s\" could not be found."
+msgstr "\"%s\" tətbiqi tapılmadı."
 
 #, python-brace-format
 msgid "The {name} “{obj}” was added successfully."
@@ -249,14 +254,14 @@ msgstr "%s obyektini dəyiş"
 msgid "View %s"
 msgstr "%s obyektinə bax"
 
-msgid "Database error"
-msgstr "Verilənlər bazası xətası"
-
 #, python-format
 msgid "%(count)s %(name)s was changed successfully."
 msgid_plural "%(count)s %(name)s were changed successfully."
 msgstr[0] "%(count)s %(name)s uğurlu dəyişdirildi."
 msgstr[1] "%(count)s %(name)s uğurla dəyişdirildi."
+
+msgid "Database error"
+msgstr "Verilənlər bazası xətası"
 
 #, python-format
 msgid "%(total_count)s selected"
@@ -273,7 +278,7 @@ msgstr "Sil"
 
 #, python-format
 msgid "Change history: %s"
-msgstr "Dəyişmə tarixi: %s"
+msgstr "Dəyişdirilmə tarixçəsi: %s"
 
 #. Translators: Model verbose name and instance
 #. representation, suitable to be an item in a
@@ -281,6 +286,17 @@ msgstr "Dəyişmə tarixi: %s"
 #, python-format
 msgid "%(class_name)s %(instance)s"
 msgstr "%(class_name)s %(instance)s"
+
+#. Translators: This string is used as a
+#. separator between list elements.
+msgid ", "
+msgstr ", "
+
+#, python-format
+msgid "…and %(count)d more object."
+msgid_plural "…and %(count)d more objects."
+msgstr[0] "... və %(count)d əlavə obyekt."
+msgstr[1] "... və %(count)d əlavə obyekt."
 
 #, python-format
 msgid ""
@@ -333,10 +349,7 @@ msgstr ""
 "edirik."
 
 msgid "Run"
-msgstr ""
-
-msgid "Click here to select the objects across all pages"
-msgstr "Bütün səhifələr üzrə obyektləri seçmək üçün bura klikləyin"
+msgstr "İcra et"
 
 #, python-format
 msgid "Select all %(total_count)s %(module_name)s"
@@ -347,10 +360,6 @@ msgstr "Seçimi təmizlə"
 
 msgid "Breadcrumbs"
 msgstr "Menyu sətri"
-
-#, python-format
-msgid "Models in the %(name)s application"
-msgstr "%(name)s tətbiqetməsindəki modellər"
 
 msgid "Model name"
 msgstr "Model adı"
@@ -426,7 +435,7 @@ msgid "Add %(name)s"
 msgstr "%(name)s əlavə et"
 
 msgid "History"
-msgstr "Tarix"
+msgstr "Tarixçə"
 
 msgid "View on site"
 msgstr "Saytda bax"
@@ -466,32 +475,43 @@ msgid "Toggle theme (current theme: dark)"
 msgstr "Görünüşü dəyiş (halhazırkı: qaranlıq)"
 
 #, python-format
+msgid "Filter by %(field_name)s"
+msgstr "%(field_name)s elementinə görə süzgəclə"
+
+#, python-format
 msgid ""
 "Deleting the %(object_name)s “%(escaped_object)s” would result in deleting "
 "related objects, but your account doesn't have permission to delete the "
 "following types of objects:"
 msgstr ""
+"%(object_name)s \"%(escaped_object)s\" silinməsi əlaqəli obyektlərin də "
+"silinməsinə səbəb olacaq, lakin sizin hesabınız aşağıdakı obyekt növlərini "
+"silmək üçün icazəyə malik deyil:"
 
 #, python-format
 msgid ""
 "Deleting the %(object_name)s “%(escaped_object)s” would require deleting the "
 "following protected related objects:"
 msgstr ""
+"%(object_name)s \"%(escaped_object)s\" silinməsi aşağıdakı qorunan əlaqəli "
+"obyektlərin silinməsini tələb edəcək:"
 
 #, python-format
 msgid ""
 "Are you sure you want to delete the %(object_name)s “%(escaped_object)s”? "
 "All of the following related items will be deleted:"
 msgstr ""
+"%(object_name)s \"%(escaped_object)s\" elementini silmək istədiyinizə "
+"əminsiz? Aşağıda qeyd olunan bütün əlaqəli elementlər də silinəcək:"
 
 msgid "Objects"
 msgstr "Obyektlər"
 
 msgid "Yes, I’m sure"
-msgstr "Bəli, əminəm"
+msgstr "Hə, əminəm"
 
 msgid "No, take me back"
-msgstr "Xeyr, geri qayıt"
+msgstr "Yox, geri qayıt"
 
 #, python-format
 msgid ""
@@ -577,7 +597,7 @@ msgid "Sidebar"
 msgstr "Yan panel"
 
 msgid "Start typing to filter…"
-msgstr "Süzmək üçün yazın..."
+msgstr "Süzgəcləmək üçün yazın..."
 
 msgid "Filter navigation items"
 msgstr "Naviqasiya elementlərini süz"
@@ -593,7 +613,7 @@ msgstr "Əməliyyat"
 
 #, python-format
 msgid "Pagination %(name)s entries"
-msgstr ""
+msgstr "%(name)s girişlərinin səhifələndirilməsi"
 
 msgid "entry"
 msgid_plural "entries"
@@ -609,7 +629,7 @@ msgstr ""
 
 #, python-format
 msgid "Pagination %(name)s"
-msgstr ""
+msgstr "%(name)s səhifələndirilməsi"
 
 msgid "Show all"
 msgstr "Hamısını göstər"
@@ -619,7 +639,7 @@ msgstr "Qəfil pəncərə qapadılır…"
 
 #, python-format
 msgid "Search %(name)s"
-msgstr ""
+msgstr "%(name)s axtar"
 
 msgid "Search"
 msgstr "Axtar"
@@ -664,6 +684,9 @@ msgstr "Seçilmiş %(model)s sil"
 #, python-format
 msgid "View selected %(model)s"
 msgstr "Bax: seçilmiş %(model)s "
+
+msgid "Logout"
+msgstr "Çıxış"
 
 msgid "Thanks for spending some quality time with the web site today."
 msgstr "Bu gün veb saytla keyfiyyətli vaxt keçirdiyiniz üçün təşəkkür edirik."

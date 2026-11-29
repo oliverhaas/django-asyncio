@@ -1,4 +1,5 @@
 include AUTHORS
+include CHANGELOG.md
 include Gruntfile.js
 include INSTALL
 include LICENSE
@@ -12,5 +13,6 @@ graft docs
 graft extras
 graft js_tests
 graft tests
+exclude tests/test_postgres_local.py
 global-exclude *.py[co]
 prune scripts

@@ -18,6 +18,25 @@ def get_type_oids(connection_alias, type_name):
         return tuple(oids), tuple(array_oids)
 
 
+# The async counterpart of the lru_caches below, by alias and type name.
+async_type_oids = {}
+
+
+async def aget_type_oids(connection, type_name):
+    key = (connection.alias, type_name)
+    if key not in async_type_oids:
+        async with await connection.acursor() as cursor:
+            await cursor.execute(
+                "SELECT oid, typarray FROM pg_type WHERE typname = %s", (type_name,)
+            )
+            rows = await cursor.fetchall()
+        async_type_oids[key] = (
+            tuple(row[0] for row in rows),
+            tuple(row[1] for row in rows),
+        )
+    return async_type_oids[key]
+
+
 @functools.lru_cache
 def get_hstore_oids(connection_alias):
     """Return hstore and hstore array OIDs."""
@@ -33,19 +52,36 @@ def get_citext_oids(connection_alias):
 if is_psycopg3:
     from psycopg.types import TypeInfo, hstore
 
+    def _register(context, hstore_oids, citext_oids):
+        oids, array_oids = hstore_oids
+        for oid, array_oid in zip(oids, array_oids):
+            ti = TypeInfo("hstore", oid, array_oid)
+            hstore.register_hstore(ti, context)
+
+        _, citext_array_oids = citext_oids
+        for array_oid in citext_array_oids:
+            ti = TypeInfo("citext", 0, array_oid)
+            ti.register(context)
+
     def register_type_handlers(connection, **kwargs):
         if connection.vendor != "postgresql" or connection.alias == NO_DB_ALIAS:
             return
 
-        oids, array_oids = get_hstore_oids(connection.alias)
-        for oid, array_oid in zip(oids, array_oids):
-            ti = TypeInfo("hstore", oid, array_oid)
-            hstore.register_hstore(ti, connection.connection)
+        hstore_oids = get_hstore_oids(connection.alias)
+        citext_oids = get_citext_oids(connection.alias)
+        for context in (connection.connection, connection.async_connection):
+            if context is not None:
+                _register(context, hstore_oids, citext_oids)
 
-        _, citext_oids = get_citext_oids(connection.alias)
-        for array_oid in citext_oids:
-            ti = TypeInfo("citext", 0, array_oid)
-            ti.register(connection.connection)
+    async def aregister_type_handlers(connection, **kwargs):
+        if connection.vendor != "postgresql" or connection.alias == NO_DB_ALIAS:
+            return
+
+        _register(
+            connection.async_connection,
+            await aget_type_oids(connection, "hstore"),
+            await aget_type_oids(connection, "citext"),
+        )
 
 else:
     import psycopg2
@@ -79,3 +115,6 @@ else:
                 citext_oids, "citext[]", psycopg2.STRING
             )
             psycopg2.extensions.register_type(array_type, None)
+
+    async def aregister_type_handlers(connection, **kwargs):
+        """psycopg2 has no async connections, so aconnect() never runs."""

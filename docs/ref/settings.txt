@@ -52,9 +52,17 @@ A list of all the people who get code error notifications. When
 is configured in :setting:`LOGGING` (done by default), Django emails these
 people the details of exceptions raised in the request/response cycle.
 
-Each item in the list should be an email address string. Example::
+Each item in the list should be an email address string or
+:class:`~email.headerregistry.Address` object. Example::
 
     ADMINS = ["john@example.com", '"Ng, Mary" <mary@example.com>']
+
+To safely build an address with a display name from variable content, see
+:ref:`formatting-addresses`.
+
+.. versionchanged:: 6.2
+
+    Support for :class:`~email.headerregistry.Address` objects was added.
 
 .. setting:: ALLOWED_HOSTS
 
@@ -1031,9 +1039,11 @@ Default: ``2621440`` (i.e. 2.5 MB).
 
 The maximum size in bytes that a request body may be before a
 :exc:`~django.core.exceptions.SuspiciousOperation` (``RequestDataTooBig``) is
-raised. The check is done when accessing ``request.body`` or ``request.POST``
-and is calculated against the total request size excluding any file upload
-data (``request.FILES``). You can set this to ``None`` to disable the check.
+raised. The size check occurs when you access ``request.body`` or
+``request.POST``. For ``request.POST``, the size check uses the total request
+size without the file upload data (``request.FILES``). For ``request.body``,
+the size check uses the total raw request payload. The payload includes the
+file upload data. You can set this to ``None`` to disable the check.
 Applications that are expected to receive unusually large form posts should
 tune this setting.
 
@@ -1235,7 +1245,7 @@ requests being returned as "Bad Request (400)".
 
 .. note::
 
-    The default :file:`settings.py` file created by :djadmin:`django-admin
+    The default :file:`settings.py` file created by :cli:`django
     startproject <startproject>` sets ``DEBUG = True`` for convenience.
 
 .. setting:: DEBUG_PROPAGATE_EXCEPTIONS
@@ -1351,6 +1361,13 @@ any format valid in the chosen email sending protocol.
 This doesn't affect error messages sent to :setting:`ADMINS` and
 :setting:`MANAGERS`. See :setting:`SERVER_EMAIL` for that.
 
+To build an address with a display name from variable content, see
+:ref:`formatting-addresses`.
+
+.. versionchanged:: 6.2
+
+    Support for :class:`~email.headerregistry.Address` objects was added.
+
 .. setting:: DEFAULT_INDEX_TABLESPACE
 
 ``DEFAULT_INDEX_TABLESPACE``
@@ -1396,7 +1413,7 @@ The backend to use for sending emails. For the list of available backends see
 
 .. deprecated:: 6.1
 
-    This setting is deprecated and will be removed in Django 7.0. Its
+    This setting is deprecated and will be removed in Django 2028. Its
     replacement is :setting:`BACKEND <MAILERS-BACKEND>` in the
     :setting:`MAILERS` ``"default"`` configuration. See
     :ref:`migrating-to-mailers`.
@@ -1413,7 +1430,7 @@ to store output files.
 
 .. deprecated:: 6.1
 
-    This setting is deprecated and will be removed in Django 7.0. Its
+    This setting is deprecated and will be removed in Django 2028. Its
     replacement is ``"file_path"`` under :setting:`OPTIONS <MAILERS-OPTIONS>`
     in a :setting:`MAILERS` definition that uses the file email backend. See
     :ref:`migrating-to-mailers`.
@@ -1431,7 +1448,7 @@ See also :setting:`EMAIL_PORT`.
 
 .. deprecated:: 6.1
 
-    This setting is deprecated and will be removed in Django 7.0. Its
+    This setting is deprecated and will be removed in Django 2028. Its
     replacement is ``"host"`` under :setting:`OPTIONS <MAILERS-OPTIONS>` in a
     :setting:`MAILERS` definition that uses the SMTP email backend. See
     :ref:`migrating-to-mailers`.
@@ -1452,7 +1469,7 @@ See also :setting:`EMAIL_HOST_USER`.
 
 .. deprecated:: 6.1
 
-    This setting is deprecated and will be removed in Django 7.0. Its
+    This setting is deprecated and will be removed in Django 2028. Its
     replacement is ``"password"`` under :setting:`OPTIONS <MAILERS-OPTIONS>` in
     a :setting:`MAILERS` definition that uses the SMTP email backend. See
     :ref:`migrating-to-mailers`.
@@ -1471,7 +1488,7 @@ See also :setting:`EMAIL_HOST_PASSWORD`.
 
 .. deprecated:: 6.1
 
-    This setting is deprecated and will be removed in Django 7.0. Its
+    This setting is deprecated and will be removed in Django 2028. Its
     replacement is ``"username"`` under :setting:`OPTIONS <MAILERS-OPTIONS>` in
     a :setting:`MAILERS` definition that uses the SMTP email backend. See
     :ref:`migrating-to-mailers`.
@@ -1487,7 +1504,7 @@ Port to use for the SMTP server defined in :setting:`EMAIL_HOST`.
 
 .. deprecated:: 6.1
 
-    This setting is deprecated and will be removed in Django 7.0. Its
+    This setting is deprecated and will be removed in Django 2028. Its
     replacement is ``"port"`` under :setting:`OPTIONS <MAILERS-OPTIONS>` in a
     :setting:`MAILERS` definition that uses the SMTP email backend. See
     :ref:`migrating-to-mailers`.
@@ -1527,7 +1544,7 @@ experiencing hanging connections, see the implicit TLS setting
 
 .. deprecated:: 6.1
 
-    This setting is deprecated and will be removed in Django 7.0. Its
+    This setting is deprecated and will be removed in Django 2028. Its
     replacement is ``"use_tls"`` under :setting:`OPTIONS <MAILERS-OPTIONS>` in
     a :setting:`MAILERS` definition that uses the SMTP email backend. See
     :ref:`migrating-to-mailers`.
@@ -1549,7 +1566,7 @@ exclusive, so only set one of those settings to ``True``.
 
 .. deprecated:: 6.1
 
-    This setting is deprecated and will be removed in Django 7.0. Its
+    This setting is deprecated and will be removed in Django 2028. Its
     replacement is ``"use_ssl"`` under :setting:`OPTIONS <MAILERS-OPTIONS>` in
     a :setting:`MAILERS` definition that uses the SMTP email backend. See
     :ref:`migrating-to-mailers`.
@@ -1582,7 +1599,7 @@ For more complex scenarios, the :ref:`SMTP EmailBackend
 
 .. deprecated:: 6.1
 
-    This setting is deprecated and will be removed in Django 7.0. Its
+    This setting is deprecated and will be removed in Django 2028. Its
     replacement is ``"ssl_certfile"`` under :setting:`OPTIONS
     <MAILERS-OPTIONS>` in a :setting:`MAILERS` definition that uses the SMTP
     email backend. See :ref:`migrating-to-mailers`.
@@ -1606,7 +1623,7 @@ for details on how the certificate chain file and private key file are handled.
 
 .. deprecated:: 6.1
 
-    This setting is deprecated and will be removed in Django 7.0. Its
+    This setting is deprecated and will be removed in Django 2028. Its
     replacement is ``"ssl_keyfile"`` under :setting:`OPTIONS <MAILERS-OPTIONS>`
     in a :setting:`MAILERS` definition that uses the SMTP email backend. See
     :ref:`migrating-to-mailers`.
@@ -1623,7 +1640,7 @@ attempt.
 
 .. deprecated:: 6.1
 
-    This setting is deprecated and will be removed in Django 7.0. Its
+    This setting is deprecated and will be removed in Django 2028. Its
     replacement is ``"timeout"`` under :setting:`OPTIONS <MAILERS-OPTIONS>` in
     a :setting:`MAILERS` definition that uses the SMTP email backend. See
     :ref:`migrating-to-mailers`.
@@ -1643,7 +1660,7 @@ Default::
 A list of handlers to use for uploading. Changing this setting allows complete
 customization -- even replacement -- of Django's upload process.
 
-See :doc:`/topics/files` for details.
+See :ref:`file-upload-handlers` for details.
 
 .. setting:: FILE_UPLOAD_MAX_MEMORY_SIZE
 
@@ -1653,7 +1670,7 @@ See :doc:`/topics/files` for details.
 Default: ``2621440`` (i.e. 2.5 MB).
 
 The maximum size (in bytes) that an upload will be before it gets streamed to
-the file system. See :doc:`/topics/files` for details.
+the file system. See :ref:`file-upload-handlers` for details.
 
 See also :setting:`DATA_UPLOAD_MAX_MEMORY_SIZE`.
 
@@ -1664,15 +1681,24 @@ See also :setting:`DATA_UPLOAD_MAX_MEMORY_SIZE`.
 
 Default: ``None``
 
-The numeric mode to apply to directories created in the process of uploading
-files.
+The numeric mode (e.g. ``0o755``) to apply to directories created in the
+process of uploading files, including newly-created intermediate-level
+directories. As with Python's :func:`os.mkdir`, this mode is combined with the
+process's umask value.
+
+The mode of existing parent directories is not changed. Always prefix the mode
+with ``0o`` (see :setting:`FILE_UPLOAD_PERMISSIONS`).
+
+If ``None``, directories are created with the default :func:`os.mkdir` mode,
+``0o777``, which is also combined with the process's umask value.
 
 This setting also determines the default permissions for collected static
-directories when using the :djadmin:`collectstatic` management command. See
-:djadmin:`collectstatic` for details on overriding it.
+directories when using the :cli:`collectstatic` management command. See
+:cli:`collectstatic` for details on overriding it.
 
-This value mirrors the functionality and caveats of the
-:setting:`FILE_UPLOAD_PERMISSIONS` setting.
+.. versionchanged:: 6.2
+
+    The mode is now combined with the process's umask value.
 
 .. setting:: FILE_UPLOAD_PERMISSIONS
 
@@ -1693,8 +1719,8 @@ For security reasons, these permissions aren't applied to the temporary files
 that are stored in :setting:`FILE_UPLOAD_TEMP_DIR`.
 
 This setting also determines the default permissions for collected static files
-when using the :djadmin:`collectstatic` management command. See
-:djadmin:`collectstatic` for details on overriding it.
+when using the :cli:`collectstatic` management command. See
+:cli:`collectstatic` for details on overriding it.
 
 .. warning::
 
@@ -1724,7 +1750,7 @@ If ``None``, Django will use the standard temporary directory for the operating
 system. For example, this will default to ``/tmp`` on \*nix-style operating
 systems.
 
-See :doc:`/topics/files` for details.
+See :ref:`file-upload-handlers` for details.
 
 .. setting:: FIRST_DAY_OF_WEEK
 
@@ -1777,13 +1803,17 @@ generate correct URLs when ``FORCE_SCRIPT_NAME`` is provided.
 
 Default: ``'``:class:`django.forms.renderers.DjangoTemplates`\ ``'``
 
-The class that renders forms and form widgets. It must implement
+The default class that renders forms and form widgets. It must implement
 :ref:`the low-level render API <low-level-widget-render-api>`. Included form
 renderers are:
 
 * ``'``:class:`django.forms.renderers.DjangoTemplates`\ ``'``
 * ``'``:class:`django.forms.renderers.Jinja2`\ ``'``
 * ``'``:class:`django.forms.renderers.TemplatesSetting`\ ``'``
+
+Note that changing this setting affects all forms using the default renderer,
+including those in :doc:`the admin site </ref/contrib/admin/index>` or
+third-party packages.
 
 .. setting:: FORMAT_MODULE_PATH
 
@@ -2158,11 +2188,14 @@ configuration process will be skipped.
 
 .. versionadded:: 6.1
 
-Default: no default until the deprecation ends, then ``{}``.
+.. RemovedInDjango2028Warning: Update the default value to be ``{}``.
+
+Default: Not defined
 
 A dictionary containing the settings for all email backends to be used with
 Django. It is a nested dictionary that maps backend aliases to dictionaries
 containing each mailer's backend import path and configuration options.
+
 Example::
 
     MAILERS = {
@@ -2187,16 +2220,19 @@ If you plan to send email through Django, configuring at least a ``"default"``
 mailer is recommended. Any number of additional mailers may also be specified.
 Depending on which backend is used, other options may be required.
 
+Setting ``MAILERS`` to an empty dictionary (``{}``) disables email sending and
+any attempt to send mail will raise ``MailerDoesNotExist``.
+
 See :ref:`topic-email-configuration` for more information.
 
 .. deprecated:: 6.1
 
-    In Django 7.0, the default value will change to ``{}`` (no defined email
-    mailers). Until then, if ``MAILERS`` is not defined in the
-    settings, Django will create a ``"default"`` mailer from the
-    deprecated :setting:`EMAIL_BACKEND` setting. Projects can opt into the
-    Django 7.0 behavior early by adding ``MAILERS`` and removing
-    ``EMAIL_BACKEND`` from their settings.
+    In Django 2028, the default value will change from "Not defined" to ``{}``.
+    Until then, if ``MAILERS`` is not defined in the project's settings, Django
+    will create a ``"default"`` mailer using the :setting:`EMAIL_BACKEND`
+    setting. Projects can opt into the Django 2028 behavior at any time by
+    adding ``MAILERS`` and removing ``EMAIL_BACKEND`` from their settings. See
+    :ref:`migrating-to-mailers-settings`.
 
 .. setting:: MAILERS-BACKEND
 
@@ -2231,6 +2267,10 @@ Default: ``[]`` (Empty list)
 A list in the same format as :setting:`ADMINS` that specifies who should get
 broken link notifications when
 :class:`~django.middleware.common.BrokenLinkEmailsMiddleware` is enabled.
+
+.. versionchanged:: 6.2
+
+    Support for :class:`~email.headerregistry.Address` objects was added.
 
 .. setting:: MEDIA_ROOT
 
@@ -2318,7 +2358,7 @@ Example::
 In this case, migrations pertaining to the ``blog`` app will be contained in
 the ``blog.db_migrations`` package.
 
-If you provide the ``app_label`` argument, :djadmin:`makemigrations` will
+If you provide the ``app_label`` argument, :cli:`makemigrations` will
 automatically create the package if it doesn't already exist.
 
 When you supply ``None`` as a value for an app, Django will consider the app as
@@ -2420,7 +2460,7 @@ A secret key for a particular Django installation. This is used to provide
 :doc:`cryptographic signing </topics/signing>`, and should be set to a unique,
 unpredictable value.
 
-:djadmin:`django-admin startproject <startproject>` automatically adds a
+:cli:`django startproject <startproject>` automatically adds a
 randomly-generated ``SECRET_KEY`` to each new project.
 
 Uses of the key shouldn't assume that it's text or bytes. Every use should go
@@ -2458,7 +2498,7 @@ passwords of users and key rotation will not affect them.
 
 .. note::
 
-    The default :file:`settings.py` file created by :djadmin:`django-admin
+    The default :file:`settings.py` file created by :cli:`django
     startproject <startproject>` creates a unique ``SECRET_KEY`` for
     convenience.
 
@@ -2791,11 +2831,18 @@ The email address that error messages come from, such as those sent to
 ``From:`` header and can take any format valid in the chosen email sending
 protocol.
 
+To build an address with a display name from variable content, see
+:ref:`formatting-addresses`.
+
 .. admonition:: Why are my emails sent from a different address?
 
     This address is used only for error messages. It is *not* the address that
     regular email messages sent with :func:`~django.core.mail.send_mail`
     come from; for that, see :setting:`DEFAULT_FROM_EMAIL`.
+
+.. versionchanged:: 6.2
+
+    Support for :class:`~email.headerregistry.Address` objects was added.
 
 .. setting:: SHORT_DATE_FORMAT
 
@@ -2824,6 +2871,29 @@ precedence and will be applied instead. See
 :tfilter:`allowed date format strings <date>`.
 
 See also :setting:`DATE_FORMAT` and :setting:`SHORT_DATE_FORMAT`.
+
+.. setting:: SIGNED_COOKIE_LEGACY_SALT_FALLBACK
+
+``SIGNED_COOKIE_LEGACY_SALT_FALLBACK``
+---------------------------------------
+
+Default: ``False``
+
+Controls whether :meth:`~django.http.HttpRequest.get_signed_cookie` accepts
+cookies signed with Django's historical signed-cookie salt derivation based on
+``key + salt``.
+
+Set this to ``True`` to accept those legacy signed cookies in addition to
+cookies signed with Django's current unambiguous signed-cookie salt derivation.
+
+.. versionchanged:: 6.1
+
+    In older versions, the default was ``True``.
+
+.. deprecated:: 6.1
+
+    This transitional setting will be removed in Django 2028, when legacy
+    signed cookies will no longer be accepted.
 
 .. setting:: SIGNING_BACKEND
 
@@ -3040,7 +3110,7 @@ applications.
 
 .. note::
 
-    The default :file:`settings.py` file created by :djadmin:`django-admin
+    The default :file:`settings.py` file created by :cli:`django
     startproject <startproject>` sets ``'APP_DIRS': True``.
 
 .. setting:: TEMPLATES-OPTIONS
@@ -3194,7 +3264,7 @@ transitional setting to ``True`` to revert to the previous label.
 
 .. deprecated:: 6.1
 
-    This setting will be removed in Django 7.0. To use a custom default blank
+    This setting will be removed in Django 2028. To use a custom default blank
     choice label, override ``django.db.models.fields.BLANK_CHOICE_LABEL`` in
     the app's ``ready()`` method.
 
@@ -3214,7 +3284,7 @@ See also :setting:`LANGUAGE_CODE` and :setting:`USE_TZ`.
 
 .. note::
 
-    The default :file:`settings.py` file created by :djadmin:`django-admin
+    The default :file:`settings.py` file created by :cli:`django
     startproject <startproject>` includes ``USE_I18N = True`` for convenience.
 
 .. setting:: USE_THOUSAND_SEPARATOR
@@ -3299,13 +3369,13 @@ default protocol when none is provided in URLs processed by the
 Default: ``None``
 
 The full Python path of the WSGI application object that Django's built-in
-servers (e.g. :djadmin:`runserver`) will use. The :djadmin:`django-admin
+servers (e.g. :cli:`runserver`) will use. The :cli:`django
 startproject <startproject>` management command will create a standard
 ``wsgi.py`` file with an ``application`` callable in it, and point this setting
 to that ``application``.
 
 If not set, the return value of ``django.core.wsgi.get_wsgi_application()``
-will be used. In this case, the behavior of :djadmin:`runserver` will be
+will be used. In this case, the behavior of :cli:`runserver` will be
 identical to previous Django versions.
 
 .. setting:: YEAR_MONTH_FORMAT
@@ -3801,13 +3871,13 @@ Settings for :mod:`django.contrib.staticfiles`.
 
 Default: ``None``
 
-The absolute path to the directory where :djadmin:`collectstatic` will collect
+The absolute path to the directory where :cli:`collectstatic` will collect
 static files for deployment.
 
 Example: ``"/var/www/example.com/static/"``
 
 If the :doc:`staticfiles</ref/contrib/staticfiles>` contrib app is enabled
-(as in the default project template), the :djadmin:`collectstatic` management
+(as in the default project template), the :cli:`collectstatic` management
 command will collect static files into this directory. See the how-to on
 :doc:`managing static files</howto/static-files/index>` for more details about
 usage.
@@ -3860,7 +3930,7 @@ Default: ``[]`` (Empty list)
 
 This setting defines the additional locations the staticfiles app will traverse
 if the ``FileSystemFinder`` finder is enabled, e.g. if you use the
-:djadmin:`collectstatic` or :djadmin:`findstatic` management command or use the
+:cli:`collectstatic` or :cli:`findstatic` management command or use the
 static file serving view.
 
 This should be set to a list of strings that contain full paths to
@@ -3890,7 +3960,7 @@ tuples, e.g.::
     ]
 
 For example, assuming you have :setting:`STATIC_URL` set to ``'static/'``, the
-:djadmin:`collectstatic` management command would collect the "stats" files
+:cli:`collectstatic` management command would collect the "stats" files
 in a ``'downloads'`` subdirectory of :setting:`STATIC_ROOT`.
 
 This would allow you to refer to the local file
@@ -3978,6 +4048,7 @@ Email
 * :setting:`EMAIL_USE_LOCALTIME`
 * :setting:`EMAIL_USE_SSL`
 * :setting:`EMAIL_USE_TLS`
+* :setting:`MAILERS`
 * :setting:`MANAGERS`
 * :setting:`SERVER_EMAIL`
 
@@ -3995,6 +4066,7 @@ File uploads
 ------------
 * :setting:`FILE_UPLOAD_HANDLERS`
 * :setting:`FILE_UPLOAD_MAX_MEMORY_SIZE`
+* :setting:`FILE_UPLOAD_DIRECTORY_PERMISSIONS`
 * :setting:`FILE_UPLOAD_PERMISSIONS`
 * :setting:`FILE_UPLOAD_TEMP_DIR`
 * :setting:`MEDIA_ROOT`
@@ -4075,6 +4147,7 @@ HTTP
   * :setting:`SECURE_REFERRER_POLICY`
   * :setting:`SECURE_SSL_HOST`
   * :setting:`SECURE_SSL_REDIRECT`
+* :setting:`SIGNED_COOKIE_LEGACY_SALT_FALLBACK`
 * :setting:`SIGNING_BACKEND`
 * :setting:`USE_X_FORWARDED_HOST`
 * :setting:`USE_X_FORWARDED_PORT`

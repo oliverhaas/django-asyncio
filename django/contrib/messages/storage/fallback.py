@@ -37,6 +37,15 @@ class FallbackStorage(BaseStorage):
                 break
         return all_messages, all_retrieved
 
+    async def aupdate(self, response):
+        if self._queued_messages:
+            session = self.request.session
+            accessed = session.accessed
+            await session._aget_session()
+            # update() marks the session accessed only if it falls back to it.
+            session.accessed = accessed
+        return self.update(response)
+
     def _store(self, messages, response, *args, **kwargs):
         """
         Store the messages and return any unstored messages after trying all

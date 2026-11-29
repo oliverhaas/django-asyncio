@@ -87,7 +87,11 @@ class CreateChecksumFileTests(unittest.TestCase):
         self.assertIn("ABCD1234ABCD1234", result)
         self.assertIn("https://github.com/releaser.gpg", result)
         self.assertIn("Django-5.2.4.checksum.txt", result)
-        self.assertIn("abc123def456abc123def456abc123def456abc1  5.2.4", result)
+        self.assertIn(
+            "The 5.2.4 tag points to commit "
+            "abc123def456abc123def456abc123def456abc1.",
+            result,
+        )
 
     def test_artifact_checksums(self):
         result = self.generate_checksum_file()
@@ -176,6 +180,11 @@ class ProcessCommitMessageTests(unittest.TestCase):
         lines = ["Fixed #123 -- Added a feature.\n"]
         result = process_commit_message(lines, "stable/5.2.x")
         self.assertIs(result[0].rstrip("\n").endswith(".."), False)
+
+    def test_does_not_re_add_trailing_period_after_closing_quote(self):
+        lines = ['Reverted "Fixed #123 -- Added a feature."\n']
+        result = process_commit_message(lines, "stable/5.2.x")
+        self.assertIs(result[0].rstrip("\n").endswith('.".'), False)
 
     def test_adds_backport_note(self):
         sha = "abc123def456"
