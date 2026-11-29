@@ -30,10 +30,10 @@ A version starts with the Django minor version that the code comes from.
 6.2.N is built on Django's 6.2 development line, and N counts the releases of
 the fork on that line.
 
-``django.VERSION`` and ``django.get_version()`` report that Django development
-version, for example ``6.2.dev``, so that version checks in third-party apps
-see the Django code they run on. Read the version of the fork with
-``importlib.metadata.version("django-asyncio")``.
+``django.VERSION`` reports that Django development version, for example
+``(6, 2, 0, "alpha", 0)``, and ``django.get_version()`` returns ``6.2``, so
+that version checks in third-party apps see the Django code they run on. Read
+the version of the fork with ``importlib.metadata.version("django-asyncio")``.
 
 Installation
 ============
