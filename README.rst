@@ -96,9 +96,30 @@ Settings
     connection of an alias gets a connection of its own. Use the pool option
     to reuse connections across requests.
 
+Commit hooks
+============
+
+``transaction.on_commit()`` also works in async code on the native path. Inside
+``async with transaction.atomic()``, the callback can be a function or a
+coroutine function. Outside a transaction, the callback runs at once and must
+be a plain function.
+
+``await transaction.aon_commit(func, using=None, robust=False)`` takes a
+function or a coroutine function in both cases, and works on every database::
+
+    async with transaction.atomic():
+        order = await Order.objects.acreate()
+        await transaction.aon_commit(partial(send_confirmation, order.pk))
+
 Known issues
 ============
 
+* On the native path, a sync signal receiver runs in a worker thread with a
+  database connection of its own. During ``async with transaction.atomic()``,
+  it does not see the uncommitted rows, its writes are not part of the
+  transaction, and its ``transaction.on_commit()`` callbacks run at once, even
+  if the transaction rolls back later. Use an ``async def`` receiver, which
+  runs on the connection of the transaction.
 * The async pool of an alias is shared by the process and belongs to the
   event loop that opened it. Use it with one event loop per process, as in an
   ASGI or RSGI server. Code that calls ``asyncio.run()`` must call

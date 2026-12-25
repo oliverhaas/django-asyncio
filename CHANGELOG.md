@@ -1,5 +1,38 @@
 # Changelog
 
+## 6.2.1 (December 2026)
+
+A security release. It is built on Django's 6.2 development line, up to
+upstream commit bb4be85f88. If you run 6.2.0, upgrade now.
+
+### Improvements
+
+- `await transaction.aon_commit()` registers a function or a coroutine function
+  to run after the commit. It works on every database.
+- Async signal receivers run one after another, in the order in which they were
+  connected, as in Django. In 6.2.0 they ran at the same time. If a request
+  relies on slow receivers that overlap, start them in one receiver with
+  `asyncio.gather()`.
+- `QuerySet.extra()` with `select`, `where` or `order_by` is deprecated, as in
+  Django.
+- asgiref 3.14 or later is required. pip installs it with the upgrade.
+
+### Fixes
+
+- The security fixes that Django published on 2026-12-02 are included:
+  CVE-2026-115868, CVE-2026-119642, CVE-2026-124827, CVE-2026-125673,
+  CVE-2026-127929, CVE-2026-132092 and CVE-2026-132809. 6.2.0 has none of them.
+- `transaction.on_commit()` raised `SynchronousOnlyOperation` in async code on
+  PostgreSQL when no transaction was open. It now runs the callback at once, as
+  in sync code. A coroutine function raises a `TypeError` there: use
+  `await transaction.aon_commit()` for it.
+- The other fixes of Django's development line since 6.2.0 are included.
+
+### Documentation
+
+- The README says that `django.get_version()` returns `6.2`, explains the commit
+  hooks, and warns about sync signal receivers in an async transaction.
+
 ## 6.2.0 (November 2026)
 
 The first release of django-asyncio. It is built on Django's 6.2 development

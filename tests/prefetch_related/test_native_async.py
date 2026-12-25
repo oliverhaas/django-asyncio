@@ -18,10 +18,12 @@ from django.db import (
     transaction,
 )
 from django.db.models import (
+    BooleanField,
     Prefetch,
     aprefetch_related_objects,
     prefetch_related_objects,
 )
+from django.db.models.expressions import RawSQL
 from django.db.models.functions import Length
 from django.db.models.sql.compiler import SQLCompiler
 from django.test import TransactionTestCase, skipUnlessDBFeature
@@ -40,6 +42,9 @@ from .models import (
     TaggedItem,
     Teacher,
 )
+
+BROKEN = RawSQL("(no_such_column = 1)", [], BooleanField())
+SLOW = RawSQL("((SELECT 1 FROM pg_sleep(5)) = 1)", [], BooleanField())
 
 
 def run_native(coro_func):
@@ -655,7 +660,7 @@ class NativeAsyncPrefetchTests(TransactionTestCase):
         self.assertEqual(s2a, 0)
 
     def test_failing_query_fails_the_prefetch(self):
-        broken = Room.objects.extra(where=["no_such_column = 1"])
+        broken = Room.objects.filter(BROKEN)
 
         async def body():
             with self.assertRaises(ProgrammingError):
@@ -670,7 +675,7 @@ class NativeAsyncPrefetchTests(TransactionTestCase):
         self.assertEqual(s2a, 0)
 
     def test_failing_prefetch_inside_atomic_rolls_back(self):
-        broken = Room.objects.extra(where=["no_such_column = 1"])
+        broken = Room.objects.filter(BROKEN)
 
         async def body():
             with self.assertRaises(ProgrammingError):
@@ -732,7 +737,7 @@ class NativeAsyncPrefetchTests(TransactionTestCase):
 
     def _cancel_slow_prefetch(self):
         """Return a coroutine function that cancels a slow prefetch."""
-        slow = Room.objects.extra(where=["(SELECT 1 FROM pg_sleep(5)) = 1"])
+        slow = Room.objects.filter(SLOW)
 
         async def prefetch():
             return [
@@ -1085,7 +1090,7 @@ class NativeAsyncPrefetchTests(TransactionTestCase):
         self.assertEqual(s2a, 0)
 
     def test_failing_leaf_marks_a_failed_next_level_for_rollback(self):
-        broken = AuthorAddress.objects.extra(where=["no_such_column = 1"])
+        broken = AuthorAddress.objects.filter(BROKEN)
         lookups = (
             Prefetch("read_by", to_attr="bio"),
             Prefetch("authors__addresses", queryset=broken),
@@ -1106,10 +1111,9 @@ class NativeAsyncPrefetchTests(TransactionTestCase):
         self.assertEqual(s2a, 0)
 
     def test_cancel_stops_the_batches_of_other_databases(self):
-        slow = ["(SELECT 1 FROM pg_sleep(5)) = 1"]
         queryset = House.objects.prefetch_related(
-            Prefetch("rooms", queryset=Room.objects.extra(where=slow)),
-            Prefetch("owner", queryset=Person.objects.using("other").extra(where=slow)),
+            Prefetch("rooms", queryset=Room.objects.filter(SLOW)),
+            Prefetch("owner", queryset=Person.objects.using("other").filter(SLOW)),
         )
 
         async def prefetch():

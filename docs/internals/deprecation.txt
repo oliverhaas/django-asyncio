@@ -40,6 +40,14 @@ details on these changes.
   :cli:`createcachetable` will be removed. Configure cache tables in the
   :setting:`CACHES` setting instead.
 
+* Support for passing ``select``, ``select_params``, ``where``, ``params``,
+  and ``order_by`` parameters to the
+  :meth:`~django.db.models.query.QuerySet.extra` method will be removed.
+  ``tables`` remains the only parameter the method still supports.
+
+* Support for passing positional arguments to ``QuerySet.extra()`` will be
+  removed.
+
 .. _deprecation-removed-in-2028:
 
 2028
@@ -1167,12 +1175,12 @@ details on these changes.
 
 * The following transaction management APIs will be removed:
 
-  - ``TransactionMiddleware``,
-  - the decorators and context managers ``autocommit``, ``commit_on_success``,
+  * ``TransactionMiddleware``,
+  * the decorators and context managers ``autocommit``, ``commit_on_success``,
     and ``commit_manually``, defined in ``django.db.transaction``,
-  - the functions ``commit_unless_managed`` and ``rollback_unless_managed``,
+  * the functions ``commit_unless_managed`` and ``rollback_unless_managed``,
     also defined in ``django.db.transaction``,
-  - the ``TRANSACTIONS_MANAGED`` setting.
+  * the ``TRANSACTIONS_MANAGED`` setting.
 
 * The :ttag:`cycle` and :ttag:`firstof` template tags will auto-escape their
   arguments. In 1.6 and 1.7, this behavior is provided by the version of these
@@ -1207,11 +1215,11 @@ details on these changes.
 
 * The following private APIs will be removed:
 
-  - ``django.db.backend``
-  - ``django.db.close_connection()``
-  - ``django.db.backends.creation.BaseDatabaseCreation.set_autocommit()``
-  - ``django.db.transaction.is_managed()``
-  - ``django.db.transaction.managed()``
+  * ``django.db.backend``
+  * ``django.db.close_connection()``
+  * ``django.db.backends.creation.BaseDatabaseCreation.set_autocommit()``
+  * ``django.db.transaction.is_managed()``
+  * ``django.db.transaction.managed()``
 
 * ``django.forms.widgets.RadioInput`` will be removed in favor of
   ``django.forms.widgets.RadioChoiceInput``.

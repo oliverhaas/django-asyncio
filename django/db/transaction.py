@@ -1,9 +1,9 @@
 import warnings
 from contextlib import ContextDecorator, asynccontextmanager, contextmanager
 from functools import wraps
-from inspect import iscoroutinefunction
+from inspect import isawaitable, iscoroutinefunction
 
-from asgiref.sync import sync_to_async
+from asgiref.sync import async_to_sync, sync_to_async
 
 from django.db import (
     DEFAULT_DB_ALIAS,
@@ -166,6 +166,32 @@ def on_commit(func, using=None, robust=False):
     If the current transaction is rolled back, `func` will not be called.
     """
     get_connection(using).on_commit(func, robust)
+
+
+async def aon_commit(func, using=None, robust=False):
+    """
+    Async version of on_commit(). `func` can also be a coroutine function,
+    which is awaited.
+    """
+    from django.db.models.query import _use_native_async
+
+    if _use_native_async(using or DEFAULT_DB_ALIAS):
+        await get_connection(using).aon_commit(func, robust)
+        return
+
+    if not callable(func):
+        raise TypeError("aon_commit()'s callback must be a callable.")
+
+    async def wait_for(awaitable):
+        await awaitable
+
+    @wraps(func)
+    def callback():
+        result = func()
+        if isawaitable(result):
+            async_to_sync(wait_for)(result)
+
+    await sync_to_async(on_commit)(callback, using, robust)
 
 
 #################################

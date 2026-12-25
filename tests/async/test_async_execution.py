@@ -43,7 +43,9 @@ from django.test import (
     override_settings,
     skipUnlessDBFeature,
 )
+from django.test.utils import ignore_warnings
 from django.urls import path
+from django.utils.deprecation import RemovedInDjango2029Warning
 
 from .models import (
     CascadeBase,
@@ -70,6 +72,29 @@ def record_queries():
 
     with connection.execute_wrapper(wrapper):
         yield queries
+
+
+async def check_aon_commit(test):
+    calls = []
+
+    async def callback():
+        calls.append(await SimpleModel.objects.acount())
+
+    await transaction.aon_commit(callback)
+    test.assertEqual(calls, [0])
+
+    async with transaction.atomic():
+        await SimpleModel.objects.acreate(field=1)
+        await transaction.aon_commit(callback)
+        await transaction.aon_commit(lambda: calls.append("sync"))
+        test.assertEqual(calls, [0])
+    test.assertEqual(calls, [0, 1, "sync"])
+
+    with contextlib.suppress(ValueError):
+        async with transaction.atomic():
+            await transaction.aon_commit(callback)
+            raise ValueError
+    test.assertEqual(calls, [0, 1, "sync"])
 
 
 class NativeAsyncTestMixin:
@@ -496,6 +521,20 @@ class NativeAsyncReadTests(NativeAsyncTestMixin, TransactionTestCase):
         self.assertEqual(flat, [1, 2, 3])
         self.assertEqual(s2a, 0)
 
+    @ignore_warnings(category=RemovedInDjango2029Warning)
+    def test_values_with_extra_select_native(self):
+        async def body():
+            qs = SimpleModel.objects.filter(field=1).extra(select={"more": "field + 1"})
+            named = [row async for row in qs.values_list(named=True)]
+            return named[0]._asdict(), await qs.values().aget()
+
+        (named, values), s2a = self._run_native(body)
+        for row in (named, values):
+            with self.subTest(row=row):
+                self.assertEqual(list(row), ["more", "id", "field", "created"])
+                self.assertEqual((row["more"], row["field"]), (2, 1))
+        self.assertEqual(s2a, 0)
+
     def test_aexplain_native(self):
         async def body():
             qs = SimpleModel.objects.filter(field=1)
@@ -822,6 +861,63 @@ class NativeAsyncAtomicTests(NativeAsyncTestMixin, TransactionTestCase):
         count, s2a = self._run_native(body)
         self.assertEqual(count, 2)
         self.assertEqual(s2a, 0)
+
+    def test_on_commit_outside_atomic_runs_immediately(self):
+        async def body():
+            calls = []
+            transaction.on_commit(lambda: calls.append("before connecting"))
+            await SimpleModel.objects.acount()
+            transaction.on_commit(lambda: calls.append("connected"))
+            return calls
+
+        calls, s2a = self._run_native(body)
+        self.assertEqual(calls, ["before connecting", "connected"])
+        self.assertEqual(s2a, 0)
+
+    def test_on_commit_outside_atomic_rejects_coroutine_functions(self):
+        async def callback():
+            self.fail("The callback must not run.")
+
+        async def body():
+            with self.assertRaisesMessage(TypeError, "aon_commit()"):
+                transaction.on_commit(callback)
+
+        self._run_native(body)
+
+    def test_on_commit_in_manual_transaction_management(self):
+        async def body():
+            await connection.aset_autocommit(False)
+            try:
+                with self.assertRaises(TransactionManagementError):
+                    transaction.on_commit(lambda: None)
+            finally:
+                await connection.arollback()
+                await connection.aset_autocommit(True)
+
+        self._run_native(body)
+
+    def test_aon_commit_native(self):
+        _, s2a = self._run_native(lambda: check_aon_commit(self))
+        self.assertEqual(s2a, 0)
+
+
+class AsyncOnCommitFallbackTests(TransactionTestCase):
+    available_apps = ["async"]
+
+    async def test_aon_commit(self):
+        await check_aon_commit(self)
+
+    async def test_aon_commit_robust(self):
+        async def callback():
+            raise ValueError("boom")
+
+        with self.assertLogs("django.db.backends.base", "ERROR") as cm:
+            await transaction.aon_commit(callback, robust=True)
+        self.assertIn("callback", cm.records[0].getMessage())
+
+    async def test_aon_commit_requires_a_callable(self):
+        with self.assertRaisesMessage(TypeError, "must be a callable"):
+            await transaction.aon_commit(None)
 
 
 @unittest.skipUnless(

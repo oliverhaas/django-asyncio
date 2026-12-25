@@ -394,22 +394,23 @@ class RequestsTests(SimpleTestCase):
 
     def test_non_utf8_charset_POST_bad_request(self):
         payload = FakePayload(urlencode({"key": "España".encode("latin-1")}))
-        request = WSGIRequest(
-            {
-                "REQUEST_METHOD": "POST",
-                "CONTENT_LENGTH": len(payload),
-                "CONTENT_TYPE": "application/x-www-form-urlencoded; charset=iso-8859-1",
-                "wsgi.input": payload,
-            }
-        )
+        environ = {
+            "REQUEST_METHOD": "POST",
+            "CONTENT_LENGTH": len(payload),
+            "CONTENT_TYPE": "application/x-www-form-urlencoded; charset=iso-8859-1",
+            "wsgi.input": payload,
+        }
         msg = (
             "HTTP requests with the 'application/x-www-form-urlencoded' content type "
             "must be UTF-8 encoded."
         )
-        with self.assertRaisesMessage(BadRequest, msg):
-            request.POST
-        with self.assertRaisesMessage(BadRequest, msg):
-            request.FILES
+        for attribute in ["POST", "FILES"]:
+            with self.subTest(attribute=attribute):
+                request = WSGIRequest(environ)
+                with self.assertRaisesMessage(BadRequest, msg):
+                    getattr(request, attribute)
+                self.assertEqual(request.POST, {})
+                self.assertEqual(request.FILES, {})
 
     def test_utf8_charset_POST(self):
         for charset in ["utf-8", "UTF-8"]:
@@ -1713,6 +1714,38 @@ class BuildAbsoluteURITests(SimpleTestCase):
                 self.assertEqual(
                     request.build_absolute_uri(location=location), expected_url
                 )
+
+    @override_settings(ALLOWED_HOSTS=["example.com"])
+    def test_build_absolute_uri_preserves_request_path(self):
+        paths = [
+            "/preview/./payroll/",
+            "/preview/../payroll/",
+            "//preview/../payroll/",
+            "/preview/../payroll/?download=1",
+        ]
+        for url_path in paths:
+            with self.subTest(path=url_path):
+                request = HttpRequest()
+                request.META["SERVER_NAME"] = "example.com"
+                request.META["SERVER_PORT"] = "80"
+                request.path, _, request.META["QUERY_STRING"] = url_path.partition("?")
+
+                self.assertEqual(
+                    request.build_absolute_uri(),
+                    f"http://example.com{url_path}",
+                )
+
+    @override_settings(ALLOWED_HOSTS=["example.com"])
+    def test_build_absolute_uri_relative_location_is_normalized(self):
+        request = HttpRequest()
+        request.META["SERVER_NAME"] = "example.com"
+        request.META["SERVER_PORT"] = "80"
+        request.path = "/preview/report/"
+
+        self.assertEqual(
+            request.build_absolute_uri("../download/"),
+            "http://example.com/preview/download/",
+        )
 
 
 class RequestHeadersTests(SimpleTestCase):
