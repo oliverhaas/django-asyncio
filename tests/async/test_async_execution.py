@@ -43,7 +43,9 @@ from django.test import (
     override_settings,
     skipUnlessDBFeature,
 )
+from django.test.utils import ignore_warnings
 from django.urls import path
+from django.utils.deprecation import RemovedInDjango2029Warning
 
 from .models import (
     CascadeBase,
@@ -494,6 +496,20 @@ class NativeAsyncReadTests(NativeAsyncTestMixin, TransactionTestCase):
         self.assertEqual(dicts, [{"field": 1}, {"field": 2}, {"field": 3}])
         self.assertEqual(tuples, [(1,), (2,), (3,)])
         self.assertEqual(flat, [1, 2, 3])
+        self.assertEqual(s2a, 0)
+
+    @ignore_warnings(category=RemovedInDjango2029Warning)
+    def test_values_with_extra_select_native(self):
+        async def body():
+            qs = SimpleModel.objects.filter(field=1).extra(select={"more": "field + 1"})
+            named = [row async for row in qs.values_list(named=True)]
+            return named[0]._asdict(), await qs.values().aget()
+
+        (named, values), s2a = self._run_native(body)
+        for row in (named, values):
+            with self.subTest(row=row):
+                self.assertEqual(list(row), ["more", "id", "field", "created"])
+                self.assertEqual((row["more"], row["field"]), (2, 1))
         self.assertEqual(s2a, 0)
 
     def test_aexplain_native(self):

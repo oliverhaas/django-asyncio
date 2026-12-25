@@ -41,9 +41,12 @@ from django.db.models.functions import (
     TruncMonth,
 )
 from django.db.models.sql.query import get_field_names_from_opts
-from django.test import TestCase, skipUnlessDBFeature
+from django.test import TestCase, ignore_warnings, skipUnlessDBFeature
 from django.test.utils import register_lookup
-from django.utils.deprecation import RemovedInDjango2028Warning
+from django.utils.deprecation import (
+    RemovedInDjango2028Warning,
+    RemovedInDjango2029Warning,
+)
 
 from .models import (
     Author,
@@ -475,6 +478,21 @@ class NonAggregateAnnotationTestCase(TestCase):
                 )
             )
 
+    def test_annotation_after_relation(self):
+        qs = Book.objects.annotate(other_name=F("name"))
+        lookup_msg = "Unsupported lookup 'other_name' for ForeignKey"
+        field_msg = "Cannot resolve keyword 'other_name' into field."
+        tests = [
+            ("filter", qs.filter, Q(publisher__other_name="Apress"), lookup_msg),
+            ("exclude", qs.exclude, Q(publisher__other_name="Apress"), lookup_msg),
+            ("order_by", qs.order_by, "publisher__other_name", field_msg),
+            ("values", qs.values, "publisher__other_name", field_msg),
+            ("F()", qs.filter, Q(name=F("publisher__other_name")), field_msg),
+        ]
+        for name, method, arg, msg in tests:
+            with self.subTest(name), self.assertRaisesMessage(FieldError, msg):
+                list(method(arg))
+
     def test_values_wrong_annotation(self):
         expected_message = (
             "Cannot resolve keyword 'annotation_typo' into field. Choices are: %s"
@@ -495,6 +513,15 @@ class NonAggregateAnnotationTestCase(TestCase):
             Book.objects.annotate(
                 author_name=F("authors__name"), author_id=F("authors__id")
             ).values("author_name").values("author_id")
+
+    def test_values_masked_annotation_error_message_after_values_pk(self):
+        msg = (
+            "Cannot select the 'b' alias. It was excluded by a previous "
+            "values() or values_list() call. Include 'b' in that call to "
+            "select it."
+        )
+        with self.assertRaisesMessage(FieldError, msg):
+            Book.objects.annotate(a=Value(1), b=Value(2)).values("pk").values("b")
 
     def test_decimal_annotation(self):
         salary = Decimal(10) ** -Employee._meta.get_field("salary").decimal_places
@@ -790,10 +817,9 @@ class NonAggregateAnnotationTestCase(TestCase):
         Columns are aligned in the correct order for resolve_columns. This test
         will fail on MySQL if column ordering is out. Column fields should be
         aligned as:
-        1. extra_select
-        2. model_fields
-        3. annotation_fields
-        4. model_related_fields
+        1. model_fields
+        2. annotation_fields
+        3. model_related_fields
         """
         store = Store.objects.first()
         e1 = Employee.objects.create(
@@ -813,13 +839,15 @@ class NonAggregateAnnotationTestCase(TestCase):
             salary=Decimal(40000.00),
         )
 
-        qs = (
-            Employee.objects.extra(select={"random_value": "42"})
-            .select_related("store")
-            .annotate(
-                annotated_value=Value(17),
+        # random_value annotation can be removed once deprecation period ends.
+        with ignore_warnings(category=RemovedInDjango2029Warning):
+            qs = (
+                Employee.objects.extra(select={"random_value": "42"})
+                .select_related("store")
+                .annotate(
+                    annotated_value=Value(17),
+                )
             )
-        )
 
         rows = [
             (e1.pk, "Max", True, 42, "Paine", 23, Decimal(50000.00), store.name, 17),
@@ -871,13 +899,15 @@ class NonAggregateAnnotationTestCase(TestCase):
             salary=Decimal(40000.00),
         )
 
-        qs = (
-            Employee.objects.extra(select={"random_value": "42"})
-            .select_related("store")
-            .annotate(
-                annotated_value=Value(17),
+        # random_value annotation can be removed once deprecation period ends.
+        with ignore_warnings(category=RemovedInDjango2029Warning):
+            qs = (
+                Employee.objects.extra(select={"random_value": "42"})
+                .select_related("store")
+                .annotate(
+                    annotated_value=Value(17),
+                )
             )
-        )
 
         rows = [
             (e1.pk, "Max", True, 42, "Paine", 23, Decimal(50000.00), store.name, 17),
@@ -1618,14 +1648,13 @@ class AliasTests(TestCase):
 
     def test_values_transform_on_annotation_masked_by_values(self):
         qs = Book.objects.annotate(published=TruncMonth("pubdate"))
-        msg = "Cannot select the 'published' alias. Use annotate() to promote it."
-        with self.assertRaisesMessage(FieldError, msg):
-            qs.values("pk").values("published__year")
         msg = (
             "Cannot select the 'published' alias. It was excluded by a previous "
             "values() or values_list() call. Include 'published' in that call to "
             "select it."
         )
+        with self.assertRaisesMessage(FieldError, msg):
+            qs.values("pk").values("published__year")
         with self.assertRaisesMessage(FieldError, msg):
             qs.annotate(other=F("rating")).values("other").values("published__year")
 
@@ -1634,6 +1663,11 @@ class AliasTests(TestCase):
         with self.assertRaisesMessage(FieldError, msg):
             Book.objects.alias(pub__date=TruncMonth("pubdate")).values("pub__date")
         qs = Book.objects.annotate(pub__date=TruncMonth("pubdate"))
+        msg = (
+            "Cannot select the 'pub__date' alias. It was excluded by a previous "
+            "values() or values_list() call. Include 'pub__date' in that call to "
+            "select it."
+        )
         with self.assertRaisesMessage(FieldError, msg):
             qs.values("pk").values("pub__date")
         self.assertEqual(
@@ -1682,6 +1716,21 @@ class AliasTests(TestCase):
             with self.subTest(crafted_alias):
                 with self.assertRaisesMessage(ValueError, msg):
                     Book.objects.alias(**{crafted_alias: FilteredRelation("authors")})
+
+    def test_alias_after_relation(self):
+        qs = Book.objects.alias(other_name=F("name"))
+        lookup_msg = "Unsupported lookup 'other_name' for ForeignKey"
+        field_msg = "Cannot resolve keyword 'other_name' into field."
+        tests = [
+            ("filter", qs.filter, Q(publisher__other_name="Apress"), lookup_msg),
+            ("exclude", qs.exclude, Q(publisher__other_name="Apress"), lookup_msg),
+            ("order_by", qs.order_by, "publisher__other_name", field_msg),
+            ("values", qs.values, "publisher__other_name", field_msg),
+            ("F()", qs.filter, Q(name=F("publisher__other_name")), field_msg),
+        ]
+        for name, method, arg, msg in tests:
+            with self.subTest(name), self.assertRaisesMessage(FieldError, msg):
+                list(method(arg))
 
     def test_values_wrong_alias(self):
         expected_message = (

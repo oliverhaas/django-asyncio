@@ -124,7 +124,7 @@ Minor features
 :mod:`django.contrib.admin`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-* ...
+* jQuery is upgraded from version 3.7.1 to 3.8.0.
 
 :mod:`django.contrib.admindocs`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -147,6 +147,12 @@ Minor features
 
 * :class:`~django.contrib.gis.gdal.DataSource` now preserves millisecond
   precision when reading time and datetime fields.
+
+:mod:`django.contrib.humanize`
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* The :tfilter:`naturaltime` template filter now accepts a ``depth`` argument
+  to control the number of adjacent time units returned.
 
 :mod:`django.contrib.messages`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -425,6 +431,11 @@ backends.
 
 * The undocumented ``django.contrib.admin.tests`` module was removed.
 
+* :meth:`.ModelAdmin.get_deleted_objects` now checks delete permissions for
+  related objects that would be deleted, even if their models are not
+  registered in the admin. Staff users may need additional model delete
+  permissions to perform deletions that previously succeeded.
+
 :mod:`django.contrib.gis`
 -------------------------
 
@@ -456,6 +467,11 @@ Models
   ``ValidationError`` instead of being silently accepted, and surrounding
   whitespace is stripped.
 
+* To facilitate the deprecation of
+  :meth:`~django.db.models.query.QuerySet.extra`, using the same alias in
+  ``extra()`` and :meth:`~django.db.models.query.QuerySet.annotate` raises a
+  :class:`~django.core.exceptions.FieldError`.
+
 Requests and responses
 ----------------------
 
@@ -476,6 +492,15 @@ Requests and responses
   if those nonces are unused in the response body. Previously allowed inline
   scripts or styles without a matching nonce may be blocked or trigger
   violation reports. See :ref:`csp-nonce-generation` for details.
+
+Signals
+-------
+
+* Asynchronous signal receivers are now awaited one at a time, in the order
+  they were connected, instead of being executed concurrently. Slow receivers
+  no longer overlap, and if a receiver raises an exception,
+  :meth:`.Signal.send` and :meth:`.Signal.asend` no longer call the async
+  receivers connected after it.
 
 Tests
 -----
@@ -536,7 +561,7 @@ Miscellaneous
   :setting:`FILE_UPLOAD_PERMISSIONS` is unaffected.
 
 * The minimum supported version of ``asgiref`` is increased from 3.9.1 to
-  3.13.
+  3.14.
 
 * The minimum supported version of ``oracledb`` is increased from 2.3.0 to
   4.0.2.
@@ -572,6 +597,20 @@ Validators
 * The undocumented ``EmailValidator.validate_domain_part()`` method is
   deprecated in favor of the new
   :meth:`~django.core.validators.EmailValidator.validate_domain` method.
+
+Models
+------
+
+* After a long period of consideration the ``select``, ``select_params``,
+  ``where``, ``params``, and ``order_by`` parameters of the
+  :meth:`~django.db.models.query.QuerySet.extra` method are
+  deprecated in favor of :meth:`~django.db.models.query.QuerySet.annotate`,
+  :meth:`~django.db.models.query.QuerySet.filter`, and
+  :meth:`~django.db.models.query.QuerySet.order_by` calls with
+  :class:`~django.db.models.expressions.RawSQL` instances. The ``tables``
+  parameter remains supported for now. Refer to
+  :meth:`~django.db.models.query.QuerySet.extra` admonition and the
+  associated deprecation warning messages for further guidance.
 
 Miscellaneous
 -------------
