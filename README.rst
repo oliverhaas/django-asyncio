@@ -96,6 +96,21 @@ Settings
     connection of an alias gets a connection of its own. Use the pool option
     to reuse connections across requests.
 
+Commit hooks
+============
+
+``transaction.on_commit()`` also works in async code on the native path. Inside
+``async with transaction.atomic()``, the callback can be a function or a
+coroutine function. Outside a transaction, the callback runs at once and must
+be a plain function.
+
+``await transaction.aon_commit(func, using=None, robust=False)`` takes a
+function or a coroutine function in both cases, and works on every database::
+
+    async with transaction.atomic():
+        order = await Order.objects.acreate()
+        await transaction.aon_commit(partial(send_confirmation, order.pk))
+
 Known issues
 ============
 

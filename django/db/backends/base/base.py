@@ -740,15 +740,41 @@ class BaseDatabaseWrapper:
             )
         return self.SchemaEditorClass(self, *args, **kwargs)
 
+    def _runs_native_async(self):
+        """Whether the caller is a coroutine on the native async path."""
+        from django.db.models.query import _use_native_async
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        return _use_native_async(self.alias)
+
+    def _autocommit_for_on_commit(self):
+        """
+        Read the autocommit state without connecting on the native async path,
+        where the ensure_connection() of get_autocommit() is async-unsafe.
+        """
+        if not self._runs_native_async():
+            return self.get_autocommit()
+        if self.async_connection is None:
+            return self.settings_dict["AUTOCOMMIT"]
+        return self.autocommit
+
     def on_commit(self, func, robust=False):
         if not callable(func):
             raise TypeError("on_commit()'s callback must be a callable.")
         if self.in_atomic_block:
             # Transaction in progress; save for execution on commit.
             self.run_on_commit.append((set(self.savepoint_ids), func, robust))
-        elif not self.get_autocommit():
+        elif not self._autocommit_for_on_commit():
             raise TransactionManagementError(
                 "on_commit() cannot be used in manual transaction management"
+            )
+        elif inspect.iscoroutinefunction(func) and self._runs_native_async():
+            raise TypeError(
+                "on_commit() cannot await a coroutine function outside an atomic "
+                "block. Use 'await transaction.aon_commit()' instead."
             )
         else:
             # No transaction in progress and in autocommit mode; execute
