@@ -10,11 +10,13 @@ import warnings
 import zoneinfo
 from collections import deque
 from contextlib import asynccontextmanager, contextmanager
-from functools import cached_property
+from functools import cached_property, wraps
+
+from asgiref.sync import sync_to_async
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from django.db import DEFAULT_DB_ALIAS, DatabaseError, NotSupportedError
+from django.db import DEFAULT_DB_ALIAS, DatabaseError, NotSupportedError, connections
 from django.db.backends import utils
 from django.db.backends.base.validation import BaseDatabaseValidation
 from django.db.backends.signals import connection_created
@@ -23,6 +25,7 @@ from django.db.transaction import TransactionManagementError
 from django.db.utils import (
     DatabaseErrorWrapper,
     ProgrammingError,
+    atomic_async_connections,
     request_async_connections,
 )
 from django.utils.asyncio import async_unsafe
@@ -761,12 +764,41 @@ class BaseDatabaseWrapper:
             return self.settings_dict["AUTOCOMMIT"]
         return self.autocommit
 
+    def _enclosing_async_connection(self):
+        """
+        Return the connection of the native async atomic block that called
+        this sync code through sync_to_async(), or None.
+        """
+        connection = atomic_async_connections.get().get(self.alias)
+        if (
+            connection is None
+            or connection is self
+            or not connection.in_atomic_block
+            or self._runs_native_async()
+            or connections[self.alias] is not self
+        ):
+            return None
+        return connection
+
+    def _add_sync_commit_hook(self, func, robust):
+        """Run `func` in the sync thread after this async transaction."""
+
+        @wraps(func)
+        async def hook():
+            result = await sync_to_async(lambda: func())()
+            if inspect.isawaitable(result):
+                await result
+
+        self.run_on_commit.append((set(self.savepoint_ids), hook, robust))
+
     def on_commit(self, func, robust=False):
         if not callable(func):
             raise TypeError("on_commit()'s callback must be a callable.")
         if self.in_atomic_block:
             # Transaction in progress; save for execution on commit.
             self.run_on_commit.append((set(self.savepoint_ids), func, robust))
+        elif (async_connection := self._enclosing_async_connection()) is not None:
+            async_connection._add_sync_commit_hook(func, robust)
         elif not self._autocommit_for_on_commit():
             raise TransactionManagementError(
                 "on_commit() cannot be used in manual transaction management"
@@ -792,6 +824,10 @@ class BaseDatabaseWrapper:
         self.validate_no_atomic_block()
         current_run_on_commit = self.run_on_commit
         self.run_on_commit = []
+        if (async_connection := self._enclosing_async_connection()) is not None:
+            for _, func, robust in current_run_on_commit:
+                async_connection._add_sync_commit_hook(func, robust)
+            return
         while current_run_on_commit:
             _, func, robust = current_run_on_commit.pop(0)
             if robust:
