@@ -12,6 +12,7 @@ from django.db import (
     ProgrammingError,
     connections,
 )
+from django.db.utils import atomic_async_connections
 from django.utils.deprecation import RemovedInDjango2028Warning
 from django.utils.warnings import django_file_prefixes
 
@@ -425,6 +426,11 @@ class Atomic(ContextDecorator):
 
         if connection.in_atomic_block:
             connection.atomic_blocks.append(self)
+            open_connections = atomic_async_connections.get()
+            if open_connections.get(connection.alias) is not connection:
+                atomic_async_connections.set(
+                    {**open_connections, connection.alias: connection}
+                )
 
     async def __aexit__(self, exc_type, exc_value, traceback):
         from django.db.models.query import _use_native_async

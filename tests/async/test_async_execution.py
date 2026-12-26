@@ -34,6 +34,7 @@ from django.db import (
     transaction,
 )
 from django.db.models.functions import Abs
+from django.db.models.signals import post_save
 from django.db.models.sql.compiler import SQLCompiler
 from django.db.transaction import TransactionManagementError
 from django.http import HttpResponse
@@ -895,6 +896,75 @@ class NativeAsyncAtomicTests(NativeAsyncTestMixin, TransactionTestCase):
                 await connection.aset_autocommit(True)
 
         self._run_native(body)
+
+    def _create_with_sync_receiver(self, body, *, in_atomic=False, robust=False):
+        calls = []
+
+        def register(instance):
+            def callback():
+                rows = SimpleModel.objects.filter(pk=instance.pk).count()
+                calls.append((instance.field, rows))
+                if robust:
+                    raise ValueError("boom")
+
+            transaction.on_commit(callback, robust=robust)
+
+        def receiver(instance, **kwargs):
+            with transaction.atomic() if in_atomic else contextlib.nullcontext():
+                register(instance)
+
+        async def run():
+            try:
+                await body(calls)
+            finally:
+                await asgiref_sync.sync_to_async(lambda: connection.close())()
+
+        post_save.connect(receiver, sender=SimpleModel)
+        try:
+            self._run_native(run)
+        finally:
+            post_save.disconnect(receiver, sender=SimpleModel)
+        return calls
+
+    def test_on_commit_in_sync_receiver_waits_for_the_async_commit(self):
+        async def body(calls):
+            async with transaction.atomic():
+                await SimpleModel.objects.acreate(field=1)
+                with contextlib.suppress(ValueError):
+                    async with transaction.atomic():
+                        await SimpleModel.objects.acreate(field=2)
+                        raise ValueError
+                self.assertEqual(calls, [])
+            self.assertEqual(calls, [(1, 1)])
+            await SimpleModel.objects.acreate(field=3)
+
+        for in_atomic in (False, True):
+            with self.subTest(in_atomic=in_atomic):
+                calls = self._create_with_sync_receiver(body, in_atomic=in_atomic)
+                self.assertEqual(calls, [(1, 1), (3, 1)])
+
+    def test_on_commit_in_sync_receiver_is_dropped_on_rollback(self):
+        async def body(calls):
+            with contextlib.suppress(ValueError):
+                async with transaction.atomic():
+                    await SimpleModel.objects.acreate(field=1)
+                    raise ValueError
+
+        for in_atomic in (False, True):
+            with self.subTest(in_atomic=in_atomic):
+                calls = self._create_with_sync_receiver(body, in_atomic=in_atomic)
+                self.assertEqual(calls, [])
+
+    def test_robust_on_commit_in_sync_receiver(self):
+        async def body(calls):
+            async with transaction.atomic():
+                await SimpleModel.objects.acreate(field=1)
+                await SimpleModel.objects.acreate(field=2)
+
+        with self.assertLogs("django.db.backends.base", "ERROR") as cm:
+            calls = self._create_with_sync_receiver(body, robust=True)
+        self.assertEqual(calls, [(1, 1), (2, 1)])
+        self.assertIn("callback", cm.records[0].getMessage())
 
     def test_aon_commit_native(self):
         _, s2a = self._run_native(lambda: check_aon_commit(self))
