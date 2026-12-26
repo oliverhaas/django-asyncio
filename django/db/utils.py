@@ -19,9 +19,8 @@ DJANGO_VERSION_PICKLE_KEY = "_django_version"
 # request. The ASGI and RSGI handlers set it, and request_finished closes them.
 request_async_connections = ContextVar("request_async_connections", default=None)
 
-# The connection of the last native async atomic block per alias.
-# sync_to_async() copies the context, so sync code called inside the block can
-# find it.
+# The connection of the last native async atomic block per alias, for sync code
+# that the block calls through sync_to_async().
 atomic_async_connections = ContextVar("atomic_async_connections", default={})
 
 

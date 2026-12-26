@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- On PostgreSQL, `transaction.on_commit()` in a sync signal receiver ran its
+  callback at once when the signal came from inside
+  `async with transaction.atomic()`, even if the transaction rolled back later.
+  An email could go out for a row that was never saved. The callback now runs
+  after the async transaction commits, and not at all after a rollback. The same
+  applies to other sync code that the block calls through `sync_to_async`. No
+  action is needed after the upgrade.
+
 ## 6.2.1 (December 2026)
 
 A security release. It is built on Django's 6.2 development line, up to
