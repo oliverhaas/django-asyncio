@@ -24,7 +24,9 @@ upstream commit bb4be85f88. If you run 6.2.0, upgrade now.
 - Async signal receivers run one after another, in the order in which they were
   connected, as in Django. In 6.2.0 they ran at the same time. If a request
   relies on slow receivers that overlap, start them in one receiver with
-  `asyncio.gather()`.
+  `asyncio.gather()`. If an async receiver raises an exception, `send()` and
+  `asend()` no longer call the async receivers after it. Use `send_robust()` or
+  `asend_robust()` to call them all.
 - `QuerySet.extra()` with `select`, `where` or `order_by` is deprecated, as in
   Django.
 - asgiref 3.14 or later is required. pip installs it with the upgrade.
