@@ -2,6 +2,7 @@ import os
 import sys
 import unittest
 from importlib import import_module
+from unittest import mock
 from zipimport import zipimporter
 
 import django.utils.module_loading
@@ -166,6 +167,12 @@ class ModuleImportTests(SimpleTestCase):
         submodule_dotpath = "utils_tests.test_module.good_module"
         self.addCleanup(sys.modules.pop, submodule_dotpath, None)
         import_string(submodule_dotpath)
+
+    def test_import_string_loaded_module_attribute(self):
+        with mock.patch("django.utils.module_loading.import_module") as mocked:
+            cls = import_string("django.utils.module_loading.import_string")
+        self.assertEqual(cls, import_string)
+        mocked.assert_not_called()
 
     def test_import_string_empty(self):
         with self.assertRaisesMessage(ValueError, "Empty module name"):
