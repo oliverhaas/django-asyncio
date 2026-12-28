@@ -24,7 +24,6 @@ from django.http import (
     parse_cookie,
 )
 from django.urls import set_script_prefix
-from django.utils.version import PY314
 
 logger = logging.getLogger("django.request")
 
@@ -210,30 +209,47 @@ class ASGIHandler(base.BaseHandler):
                 await error_response.aclose()
                 return
 
-            class RequestProcessed(Exception):
-                pass
-
             response = None
+            task = asyncio.current_task()
+            cancelling = task.cancelling()
+            interrupted = responded = False
+
+            def interrupt(listener):
+                nonlocal interrupted
+                # The event loop can call this after remove_done_callback().
+                if not responded:
+                    interrupted = True
+                    task.cancel()
+
+            # A fast sync view never yields, so the listener starts eagerly to
+            # see a queued disconnect.
+            listener = asyncio.Task(
+                self.listen_for_disconnect(receive),
+                loop=asyncio.get_running_loop(),
+                eager_start=True,
+            )
             try:
-                try:
-                    async with asyncio.TaskGroup() as tg:
-                        # A fast sync view on Python 3.14+ never yields, so the
-                        # listener starts eagerly to see a queued disconnect.
-                        coro = self.listen_for_disconnect(receive)
-                        if PY314:
-                            listener = tg.create_task(coro, eager_start=True)
-                        else:
-                            listener = tg.create_task(coro)
-                        if not listener.done():
-                            response = await self.run_get_response(request)
-                            await self.send_response(response, send)
-                        raise RequestProcessed
-                except* (RequestProcessed, RequestAborted):
-                    pass
-            except BaseExceptionGroup as exception_group:
-                if len(exception_group.exceptions) == 1:
-                    raise exception_group.exceptions[0]
-                raise
+                if not listener.done():
+                    listener.add_done_callback(interrupt)
+                    response = await self.run_get_response(request)
+                    await self.send_response(response, send)
+            except asyncio.CancelledError:
+                # Something else than interrupt() can cancel the task too.
+                if not interrupted or task.cancelling() > cancelling + 1:
+                    raise
+            finally:
+                responded = True
+                listener.remove_done_callback(interrupt)
+                listener.cancel()
+                if interrupted:
+                    task.uncancel()
+                listener_error = (
+                    listener.exception()
+                    if listener.done() and not listener.cancelled()
+                    else None
+                )
+            if listener_error and not isinstance(listener_error, RequestAborted):
+                raise listener_error
 
             # request_finished (sent directly or via response.aclose) now
             # carries hybrid receivers (close_old_connections, close_caches,

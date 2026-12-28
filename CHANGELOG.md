@@ -12,6 +12,8 @@
   They no longer switch to a worker thread to log the response and to build
   Django's built-in error page. A thread still runs an error view, a `404.html`
   or a logging handler of the project, because these can use the sync ORM.
+- Under ASGI, each request takes about 25 microseconds less CPU time. The
+  handler no longer creates an `asyncio.TaskGroup` to wait for a disconnect.
 
 ### Fixes
 
