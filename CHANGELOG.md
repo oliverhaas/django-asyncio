@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 6.2.3 (December 2026)
 
 ### Improvements
 
