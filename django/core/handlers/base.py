@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import types
+from functools import partial
 from inspect import iscoroutinefunction
 
 from asgiref.sync import async_to_sync, sync_to_async
@@ -10,7 +11,7 @@ from django.core.exceptions import ImproperlyConfigured, MiddlewareNotUsed
 from django.core.signals import request_finished
 from django.db import connections, transaction
 from django.urls import get_resolver, set_urlconf
-from django.utils.log import log_response
+from django.utils.log import can_log_on_event_loop, log_response
 from django.utils.module_loading import import_string
 
 from .exception import convert_exception_to_response
@@ -173,14 +174,22 @@ class BaseHandler:
         set_urlconf(settings.ROOT_URLCONF)
         response = await self._middleware_chain(request)
         response._resource_closers.append(request.close)
-        if response.status_code >= 400:
-            await sync_to_async(log_response, thread_sensitive=False)(
+        if response.status_code >= 400 and not getattr(
+            response, "_has_been_logged", False
+        ):
+            level = logging.ERROR if response.status_code >= 500 else logging.WARNING
+            log = partial(
+                log_response,
                 "%s: %s",
                 response.reason_phrase,
                 request.path,
                 response=response,
                 request=request,
             )
+            if can_log_on_event_loop(logger, level):
+                log()
+            else:
+                await sync_to_async(log, thread_sensitive=False)()
         return response
 
     def _get_response(self, request):
@@ -266,6 +275,8 @@ class BaseHandler:
                     request, *callback_args, **callback_kwargs
                 )
             except Exception as e:
+                if not self._exception_middleware:
+                    raise
                 response = await sync_to_async(
                     self.process_exception_by_middleware,
                     thread_sensitive=True,
@@ -297,6 +308,8 @@ class BaseHandler:
                         response.render, thread_sensitive=True
                     )()
             except Exception as e:
+                if not self._exception_middleware:
+                    raise
                 response = await sync_to_async(
                     self.process_exception_by_middleware,
                     thread_sensitive=True,

@@ -8,6 +8,10 @@
   tried to import the path as a module on each call, as Django's development
   version does. A request that loads an authentication backend saves about
   45 microseconds.
+- Under ASGI and RSGI, 404 and 403 responses take about a third of the CPU time.
+  They no longer switch to a worker thread to log the response and to build
+  Django's built-in error page. A thread still runs an error view, a `404.html`
+  or a logging handler of the project, because these can use the sync ORM.
 
 ### Fixes
 
