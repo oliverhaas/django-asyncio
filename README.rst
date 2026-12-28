@@ -90,11 +90,13 @@ Settings
     async pool for the alias. ``CONN_MAX_AGE`` must be ``0``.
 
 ``DATABASES[alias]["CONN_MAX_AGE"]``
-    Under ASGI and RSGI, the end of a request closes the async connections
-    that the request and its tasks opened, whatever the value. A task from
-    ``asyncio.create_task()`` or ``asyncio.gather()`` that opens the first
-    connection of an alias gets a connection of its own. Use the pool option
-    to reuse connections across requests.
+    An async connection is closed when the last task that uses it ends,
+    whatever the value. Under ASGI and RSGI, the end of a request also closes
+    the async connections that the request opened, except those that a running
+    task still uses. A task from ``asyncio.create_task()`` or
+    ``asyncio.gather()`` that opens the first connection of an alias gets a
+    connection of its own. Use the pool option to reuse connections across
+    requests and tasks.
 
 Commit hooks
 ============

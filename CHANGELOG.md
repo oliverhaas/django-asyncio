@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- On PostgreSQL, a task that ran an async query outside a request, or after its
+  request ended, never closed its connection. With the `pool` option, queries
+  failed with `couldn't get a connection` after `max_size` such tasks. Without
+  it, the sessions stayed open until Python's garbage collector ran. This
+  affected workers, scripts, tests and tasks that a view starts with
+  `asyncio.create_task()`. The connection is now closed, or goes back to the
+  pool, when the last task that uses it ends. If child tasks must share one
+  session, for example for a temporary table, use the connection in their
+  parent task before it starts them.
+- The end of a request closed the connection of a task that still ran a query,
+  and the task failed with an `OperationalError`. The task now keeps it.
+
 ## 6.2.2 (December 2026)
 
 ### Fixes
