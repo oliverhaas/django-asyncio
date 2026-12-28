@@ -1,5 +1,6 @@
 import logging
 import logging.config  # needed when logging_config doesn't start with logging.config
+import logging.handlers
 import warnings
 from copy import copy
 
@@ -247,6 +248,46 @@ class ServerFormatter(logging.Formatter):
 
     def uses_server_time(self):
         return self._fmt.find("server_time") >= 0
+
+
+# The handlers that only write to a stream, a file or a queue.
+EVENT_LOOP_HANDLERS = frozenset(
+    {
+        logging.FileHandler,
+        logging.NullHandler,
+        logging.StreamHandler,
+        logging.handlers.QueueHandler,
+        logging.handlers.RotatingFileHandler,
+        logging.handlers.TimedRotatingFileHandler,
+        logging.handlers.WatchedFileHandler,
+    }
+)
+
+# The filters and formatters that don't read lazy attributes of the request.
+EVENT_LOOP_FILTERS = frozenset({logging.Filter, RequireDebugFalse, RequireDebugTrue})
+EVENT_LOOP_FORMATTERS = frozenset({type(None), logging.Formatter, ServerFormatter})
+
+
+def can_log_on_event_loop(logger, level):
+    """
+    Return whether no handler, filter or formatter for this level can use the
+    network or the ORM. Subclasses don't count as safe, because they can do
+    either.
+    """
+    if not logger.isEnabledFor(level):
+        return True
+    if not EVENT_LOOP_FILTERS.issuperset(map(type, logger.filters)):
+        return False
+    while logger is not None:
+        for handler in logger.handlers:
+            if level >= handler.level and not (
+                type(handler) in EVENT_LOOP_HANDLERS
+                and type(handler.formatter) in EVENT_LOOP_FORMATTERS
+                and EVENT_LOOP_FILTERS.issuperset(map(type, handler.filters))
+            ):
+                return False
+        logger = logger.parent if logger.propagate else None
+    return True
 
 
 def log_message(

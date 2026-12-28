@@ -1,3 +1,4 @@
+import asyncio
 import inspect
 import pkgutil
 from contextvars import ContextVar
@@ -161,8 +162,8 @@ class ConnectionHandler(BaseConnectionHandler):
     # Connections needs to still be an actual thread local, as it's truly
     # thread-critical. Database backends should use @async_unsafe to protect
     # their code from async contexts, but this will give those contexts
-    # separate connections in case it's needed as well. There's no cleanup
-    # after async contexts, though, so we don't allow that if we can help it.
+    # separate connections in case it's needed as well. The async connection of
+    # a wrapper is closed when the last task that uses the wrapper ends.
     thread_critical = True
 
     def configure_settings(self, databases):
@@ -212,7 +213,15 @@ class ConnectionHandler(BaseConnectionHandler):
     def create_connection(self, alias):
         db = self.settings[alias]
         backend = load_backend(db["ENGINE"])
-        return backend.DatabaseWrapper(db, alias)
+        wrapper = backend.DatabaseWrapper(db, alias)
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            # The tasks that the current task starts share the wrapper.
+            wrapper._hold_async_connection()
+        return wrapper
 
 
 class ConnectionRouter:

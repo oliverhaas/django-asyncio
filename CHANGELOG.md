@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+### Improvements
+
+- `import_string()` is faster for a class or function in a loaded module. It
+  tried to import the path as a module on each call, as Django's development
+  version does. A request with the default middleware saves about
+  35 microseconds.
+- Under ASGI and RSGI, 404 and 403 responses are faster. With the default
+  middleware, a 404 takes about a quarter of the CPU time. They no longer
+  switch to a worker thread to log the response and to build Django's built-in
+  error page. A thread still runs an error view, a `404.html` or a logging
+  handler, filter or formatter of the project, because these can use the sync
+  ORM.
+- Under ASGI, each request takes about 30 microseconds less CPU time. The
+  handler no longer creates an `asyncio.TaskGroup` to wait for a disconnect.
+
+### Fixes
+
+- On PostgreSQL, a task that ran an async query outside a request, or after its
+  request ended, never closed its connection. With the `pool` option, queries
+  failed with `couldn't get a connection` after `max_size` such tasks. Without
+  it, the sessions stayed open until Python's garbage collector ran. This
+  affected workers, scripts, tests and tasks that a view starts with
+  `asyncio.create_task()`. The connection is now closed, or goes back to the
+  pool, when the last task that uses it ends. If child tasks must share one
+  session, for example for a temporary table, use the connection in their
+  parent task before it starts them.
+- The end of a request closed the connection of a task that still ran a query,
+  and the task failed with an `OperationalError`. The task now keeps it.
+
 ## 6.2.2 (December 2026)
 
 ### Fixes

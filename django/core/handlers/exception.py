@@ -17,9 +17,20 @@ from django.core.exceptions import (
 )
 from django.http import Http404
 from django.http.multipartparser import MultiPartParserError
+from django.template import TemplateDoesNotExist, engines
+from django.template.backends.django import DjangoTemplates
+from django.template.loader import get_template
 from django.urls import get_resolver, get_urlconf
-from django.utils.log import log_response
-from django.views import debug
+from django.utils.log import can_log_on_event_loop, log_response, request_logger
+from django.views import debug, defaults
+
+# The template loaders that read only files.
+FILE_LOADERS = frozenset(
+    {
+        "django.template.loaders.app_directories.Loader",
+        "django.template.loaders.filesystem.Loader",
+    }
+)
 
 
 def convert_exception_to_response(get_response):
@@ -42,9 +53,12 @@ def convert_exception_to_response(get_response):
             try:
                 response = await get_response(request)
             except Exception as exc:
-                response = await sync_to_async(
-                    response_for_exception, thread_sensitive=True
-                )(request, exc)
+                if can_respond_on_event_loop(exc):
+                    response = response_for_exception(request, exc)
+                else:
+                    response = await sync_to_async(
+                        response_for_exception, thread_sensitive=True
+                    )(request, exc)
             return response
 
         return inner
@@ -59,6 +73,49 @@ def convert_exception_to_response(get_response):
             return response
 
         return inner
+
+
+def can_respond_on_event_loop(exc):
+    """
+    Return whether response_for_exception() gives Django's built-in page for a
+    404 or 403. An error view, a template, a template loader or a session of
+    the project can run queries, so any of them needs a thread.
+    """
+    if isinstance(exc, Http404):
+        status_code, view = 404, defaults.page_not_found
+        template_name = defaults.ERROR_404_TEMPLATE_NAME
+    elif isinstance(exc, PermissionDenied):
+        status_code, view = 403, defaults.permission_denied
+        template_name = defaults.ERROR_403_TEMPLATE_NAME
+    else:
+        return False
+    if (
+        settings.DEBUG
+        # The default error views read the CSRF token.
+        or settings.CSRF_USE_SESSIONS
+        or not can_log_on_event_loop(request_logger, logging.WARNING)
+    ):
+        return False
+    try:
+        resolver = get_resolver(get_urlconf())
+        if resolver.resolve_error_handler(status_code) is not view:
+            return False
+        for backend in engines.all():
+            if type(backend) is not DjangoTemplates:
+                return False
+            match backend.engine.loaders:
+                case [("django.template.loaders.cached.Loader", loaders)]:
+                    if not FILE_LOADERS.issuperset(loaders):
+                        return False
+                case _:
+                    return False
+        get_template(template_name)
+    except TemplateDoesNotExist:
+        return True
+    except Exception:
+        # Let response_for_exception() raise it again.
+        return False
+    return False
 
 
 def response_for_exception(request, exc):

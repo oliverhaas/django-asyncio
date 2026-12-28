@@ -419,6 +419,33 @@ class ASGITest(SimpleTestCase):
         # tasks that they both finish while the loop is running.
         await communicator.wait()
 
+    async def test_disconnect_right_after_response(self):
+        """A disconnect that arrives too late doesn't cancel the cleanup."""
+        response_sent = asyncio.Event()
+        messages = [{"type": "http.request"}]
+
+        async def receive():
+            if messages:
+                return messages.pop()
+            await response_sent.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            if message["type"] == "http.response.body":
+                response_sent.set()
+                await asyncio.sleep(0)
+
+        async def receiver(sender, **kwargs):
+            await asyncio.sleep(0)
+            finished.append(sender)
+
+        finished = []
+        request_finished.connect(receiver)
+        self.addCleanup(request_finished.disconnect, receiver)
+        scope = self.async_request_factory._base_scope(path="/")
+        await get_asgi_application()(scope, receive, send)
+        self.assertEqual(finished, [ASGIHandler])
+
     async def test_disconnect_with_body(self):
         application = get_asgi_application()
         scope = self.async_request_factory._base_scope(path="/")

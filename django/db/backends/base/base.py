@@ -7,9 +7,10 @@ import logging
 import threading
 import time
 import warnings
+import weakref
 import zoneinfo
 from collections import deque
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from functools import cached_property, wraps
 
 from asgiref.sync import sync_to_async
@@ -32,6 +33,8 @@ from django.utils.asyncio import async_unsafe
 
 NO_DB_ALIAS = "__no_db__"
 RAN_DB_VERSION_CHECK = set()
+
+closing_tasks = set()  # Strong references: the event loop keeps weak ones.
 
 logger = logging.getLogger("django.db.backends.base")
 
@@ -73,6 +76,9 @@ class BaseDatabaseWrapper:
         # leaking all but the last. Created lazily per running loop.
         self._aconnect_lock = None
         self._aconnect_lock_loop = None
+        # The tasks and the open server-side cursors that use the async
+        # connection. It is closed when the last one is gone.
+        self._async_holders = set()
         # `settings_dict` should be a dictionary containing keys such as
         # NAME, USER, etc. It's called `settings_dict` instead of `settings`
         # to disambiguate it from Django settings modules.
@@ -962,7 +968,7 @@ class BaseDatabaseWrapper:
         self.run_on_commit = []
 
     async def _aclose_connection(self, connection):
-        """Close an async connection that aconnect() didn't publish."""
+        """Close an async connection that isn't self.async_connection."""
         await connection.close()
 
     def _aensure_connection_lock(self):
@@ -977,7 +983,80 @@ class BaseDatabaseWrapper:
             self._aconnect_lock_loop = loop
         return self._aconnect_lock
 
+    def _hold_async_connection(self):
+        """Keep the async connection open until the current task ends."""
+        task = asyncio.current_task()
+        if task in self._async_holders:
+            return
+        self._async_holders.add(task)
+        try:
+            task.add_done_callback(self._release_async_connection)
+        except (AttributeError, RuntimeError):
+            # There is no task, or it's the placeholder that Granian enters,
+            # which never ends. request_finished closes the connection.
+            pass
+
+    def _hold_async_connection_for_cursor(self, cursor):
+        """
+        Keep the async connection open while `cursor` exists. A task can end
+        before a server-side cursor that it opened is read to the end, e.g. if
+        each step of an async iterator runs in a task of its own.
+        """
+        loop = asyncio.get_running_loop()
+
+        def release(ref):
+            # The garbage collector can run this at any point in any thread.
+            with suppress(RuntimeError):  # The loop is closed.
+                loop.call_soon_threadsafe(self._release_async_connection, ref)
+
+        self._async_holders.add(weakref.ref(cursor, release))
+
+    def _release_async_connection(self, holder):
+        self._async_holders.discard(holder)
+        if (
+            self._async_holders
+            or self.async_connection is None
+            # Another task can end the transaction, e.g. in test fixtures.
+            or self.in_atomic_block
+        ):
+            return
+        connection, self.async_connection = self.async_connection, None
+        self.run_on_commit = []
+        # Start at once: asyncio.run() cancels the tasks that are left when
+        # the main task ends, before their first step.
+        task = asyncio.Task(
+            self._aclose_released_connection(connection),
+            loop=asyncio.get_running_loop(),
+            eager_start=True,
+        )
+        if not task.done():
+            closing_tasks.add(task)
+            task.add_done_callback(closing_tasks.discard)
+
+    async def aclose_after_request(self):
+        """
+        Close the async connection, or leave that to the last of the other
+        tasks that still use it.
+        """
+        current_task = asyncio.current_task()
+        if any(
+            isinstance(holder, asyncio.Future)
+            and holder is not current_task
+            and not holder.done()
+            for holder in self._async_holders
+        ):
+            self._async_holders.discard(current_task)
+        else:
+            await self.aclose()
+
+    async def _aclose_released_connection(self, connection):
+        try:
+            await self._aclose_connection(connection)
+        except Exception:
+            logger.debug("Error closing async connection", exc_info=True)
+
     async def aensure_connection(self):
+        self._hold_async_connection()
         if self.async_connection is not None:
             return
         # Double-checked under a lock: aconnect() awaits before assigning

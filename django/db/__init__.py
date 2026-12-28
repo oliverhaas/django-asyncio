@@ -73,12 +73,14 @@ def close_old_connections(**kwargs):
 
 
 async def aclose_old_connections(**kwargs):
+    opened = request_async_connections.get() or ()
     for conn in connections.all(initialized_only=True):
-        await conn.aclose_if_unusable_or_obsolete()
+        if conn not in opened:
+            await conn.aclose_if_unusable_or_obsolete()
     # A task of the request has its own connection wrapper, and no later
     # request reaches a wrapper of this request, so close them all.
-    for conn in request_async_connections.get() or ():
-        await conn.aclose()
+    for conn in opened:
+        await conn.aclose_after_request()
     context = SyncToAsync.thread_sensitive_context.get(None)
     if context is not None and context in SyncToAsync.context_to_thread_executor:
         await sync_to_async(close_old_connections, thread_sensitive=True)()

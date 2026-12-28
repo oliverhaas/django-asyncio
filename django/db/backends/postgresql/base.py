@@ -748,6 +748,7 @@ class DatabaseWrapper(BaseDatabaseWrapper):
                     scrollable=False,
                     withhold=self.async_connection.autocommit,
                 )
+            self._hold_async_connection_for_cursor(cursor)
         else:
             cursor = self.async_connection.cursor()
 
